@@ -373,6 +373,9 @@ func (r *Repo) fetchChunk(ctx context.Context, wants []object.OID, filter string
 	})
 	r.logf("fetch wants=%d filter=%q deepen=%d -> %d objects, %d bytes, %v",
 		len(wants), filter, deepen, res.Objects, res.PackBytes, time.Since(start).Round(time.Millisecond))
+	if ferr := r.store.Flush(); ferr != nil {
+		r.logf("cache write: %v", ferr)
+	}
 	if err != nil {
 		return err
 	}
@@ -525,11 +528,38 @@ func (r *Repo) PrefetchSubtrees(ctx context.Context, oid object.OID) error {
 	if err := r.fetch(ctx, []object.OID{oid}, "blob:none", 0); err != nil {
 		return err
 	}
-	r.store.MarkComplete(oid)
+	if gen, ok := r.subtreeGen(oid, map[object.OID]bool{}); ok {
+		r.store.MarkComplete(oid, gen)
+	}
 	r.cmpMu.Lock()
 	r.cmpMem[oid] = true
 	r.cmpMu.Unlock()
 	return nil
+}
+
+// subtreeGen returns the oldest cache generation holding a tree below oid, so
+// a complete marker lapses as soon as any of them is evicted.
+func (r *Repo) subtreeGen(oid object.OID, seen map[object.OID]bool) (uint32, bool) {
+	gen, ok := r.store.Gen(oid)
+	if !ok {
+		return 0, false
+	}
+	entries, ok, err := r.parsedTree(oid)
+	if !ok || err != nil {
+		return 0, false
+	}
+	for _, e := range entries {
+		if !e.IsDir() || seen[e.OID] {
+			continue
+		}
+		seen[e.OID] = true
+		g, ok := r.subtreeGen(e.OID, seen)
+		if !ok {
+			return 0, false
+		}
+		gen = min(gen, g)
+	}
+	return gen, true
 }
 
 // ---- blobs ----

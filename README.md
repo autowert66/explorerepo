@@ -120,7 +120,7 @@ explorerepo --version
 options: --rev (alias --hash)  --refresh  --no-cache  --no-mux  --https  --no-https  --check
          --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)  --timeout DUR (60s)
          --color auto|always|never (auto)
-env:     EXPLOREREPO_REPO (default --repo)  EXPLOREREPO_CACHE  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET  NO_COLOR
+env:     EXPLOREREPO_REPO (default --repo)  EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX (1G)  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET  NO_COLOR
 ```
 
 At a terminal, output is colored; pipes, redirects and known agent harnesses get plain text.
@@ -179,10 +179,14 @@ subtree.
 
 Fetched objects and refs are cached under `$EXPLOREREPO_CACHE`, or
 `os.UserCacheDir()/explorerepo` when that is unset (on macOS, `~/Library/Caches/explorerepo`).
-Objects are stored as git loose objects, so you can read them with
-`GIT_OBJECT_DIRECTORY=<cache>/objects git cat-file -p <oid>`. Refs are cached for 10 minutes so an
-agent sees a consistent snapshot across calls; `--refresh` bypasses the ref cache, and `--no-cache`
-keeps everything in memory. To reset, delete that directory. The only other thing written is the ssh
+Objects are appended to a few large segment files (`segs/`, 16 MiB each, one write per fetch) rather
+than one file per object, and the cache is bounded: past `$EXPLOREREPO_CACHE_MAX` (default `1G`;
+`0` disables the disk cache) or after 30 days, whole segments are dropped oldest first. Refs are
+cached for 10 minutes so an agent sees a consistent snapshot across calls, and listings older than a
+day are pruned. `--refresh` bypasses the ref cache, and `--no-cache` keeps everything in memory.
+`explorerepo cache` shows what is stored, `cache gc` enforces the limits now, and `cache clear`
+empties it. Loose-object caches from older versions are moved aside on first use and removed in the
+background (or at once by `cache gc`). The only other thing written is the ssh
 control socket under `$TMPDIR/explorerepo-<uid>/`, which goes away when the master idles out.
 
 ## Development

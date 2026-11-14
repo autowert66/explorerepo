@@ -124,6 +124,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		fmt.Fprintf(stderr, errC.Err("explorerepo:")+" "+format+"\n", a...)
 		return exitSetup
 	}
+	if len(rest) > 0 && rest[0] == "cache" {
+		return cacheCmd(rest[1:], *noCache, stdout, stderr)
+	}
 	if *repoArg == "" {
 		fail("--repo is required (or set EXPLOREREPO_REPO)")
 		fmt.Fprint(stderr, errC.Help(usage))
@@ -142,16 +145,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		return checkCmd(context.Background(), spec, *rev, checkTransports(spec, *forceHTTPS, *noHTTPS, *noMux), *timeout, stdout, outC)
 	}
 
-	dir := ""
-	if !*noCache {
-		if dir, err = store.DefaultDir(); err != nil {
-			return fail("cache dir: %v", err)
-		}
-	}
-	st, err := store.Open(dir, 0)
+	st, err := openCache(*noCache)
 	if err != nil {
-		return fail("opening cache: %v", err)
+		return fail("%v", err)
 	}
+	defer st.Close()
 	var logf func(string, ...any)
 	if os.Getenv("EXPLOREREPO_DEBUG") != "" {
 		logf = func(f string, a ...any) { fmt.Fprintf(stderr, "[debug] "+f+"\n", a...) }
@@ -394,11 +392,13 @@ options: --rev (alias --hash)  --refresh  --no-cache  --no-mux  --https  --no-ht
          --max-output BYTES (200K)  --max-fetch BYTES (256M)
          --max-files N (20000)  --timeout DUR (60s)  --color WHEN (auto)  --version
          --check   test ssh and HTTPS against SPEC step by step (does my host work?)
-env:     EXPLOREREPO_REPO  EXPLOREREPO_CACHE  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET  NO_COLOR
+env:     EXPLOREREPO_REPO  EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET
+         NO_COLOR
 
 more:    explorerepo help          shell commands and their flags
          explorerepo help flags    the command-line options
          explorerepo help repos    supported hosts, URL forms, private repos
          explorerepo help agents   the line to add to AGENTS.md / CLAUDE.md
          explorerepo help about    version, source, cache, exit codes
+         explorerepo cache         cache size; 'cache gc' trims it, 'cache clear' empties it
 `

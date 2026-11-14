@@ -98,7 +98,7 @@ internal/transport/              Transport interface; ssh.go, local.go, counting
 internal/protocol/               v2 client: Handshake/caps, LsRefs, Fetch, ObjectInfo, sideband demux
 internal/object/                 OID type, Type enum, Hash(type,data), ParseTree, ParseCommit, ParseTag
 internal/pack/                   streaming pack parser + OFS/REF delta resolution -> []RawObject
-internal/store/                  disk cache: loose objects + refs cache with TTL; goroutine-safe
+internal/store/                  disk cache: bounded segment log + refs cache with TTL; goroutine- and multi-process-safe
 internal/repo/                   Repo: ResolveRev, Commit/root tree, Tree(oid), Blob(oid), prefetch APIs, byte budget
 internal/vfs/                    path layer over Repo: Stat, ReadDir, ReadFile, Lstat, symlink resolution
 internal/shell/                  mvdan interp wiring: exec/open/stat/readdir handlers, limits
@@ -137,7 +137,9 @@ Streaming parser over `io.Reader` (wrap in a counting `bufio.Reader` so we know 
 
 ### 5.5 store (disk cache)
 - Root: `$EXPLOREREPO_CACHE` or `os.UserCacheDir()/explorerepo`.
-- `objects/ab/cdef…` in git loose format (zlib of `"<type> <len>\0"+data`) so `GIT_OBJECT_DIRECTORY=<root>/objects git cat-file -p <oid>` works for debugging. Shared across all repos (content-addressed, verified → safe). Write via temp file + rename.
+- `segs/NNNNNNNN.dat`: append-only segment files of records `crc32c | oid | type | flags | rawLen | storedLen | payload` (payload zlib'd only when smaller). Objects of one fetch go out in one write under a cross-process file lock (`segs/LOCK`, flock / LockFileEx); only the lock holder truncates a torn tail. A segment is sealed at 16 MiB with a sorted `.idx` (fanout + oid, offset, sizes, type; written after fsync of the data). The newest unsealed segment is indexed by scanning; a lookup miss rescans its tail so other processes' appends are seen. Shared across all repos (content-addressed, verified → safe).
+- Bounded: past `$EXPLOREREPO_CACHE_MAX` (default 1 GiB) or 30 days, whole sealed segments are dropped oldest first (index removed first, so a data file another process still holds open is already dead). No promotion on read: reads never write. `complete.log` markers carry the oldest generation of the subtree's trees and lapse once it is evicted. Daily housekeeping prunes ref files older than a day and lapsed markers; `explorerepo cache [stats|gc|clear]`.
+- Earlier loose-object layouts (`objects/`, `complete/`) are renamed aside on open and deleted within a 200 ms budget per run.
 - In-memory LRU in front (trees especially; cap ~64 MiB).
 - `refs/<cachekey>.json`: `{fetched_at, refs:[…], head_target}`; TTL default 10 min (`--refresh` forces). Consistent snapshot across an agent's sequence of calls matters more than freshness.
 - `--no-cache` → memory-only store.

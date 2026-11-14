@@ -139,7 +139,8 @@ trees or blobs, then only the trees and files a command touches, and runs an emb
 shell over that virtual tree. Nothing on disk is written except the cache and 'pull'.
 
 Cache    ` + cache + `
-         (EXPLOREREPO_CACHE overrides; delete it to reset; refs are cached for 10 minutes)
+         (EXPLOREREPO_CACHE overrides; at most EXPLOREREPO_CACHE_MAX, default 1G, oldest dropped
+         first; refs are cached for 10 minutes; 'explorerepo cache [stats|gc|clear]')
 Exit     the script's status; 2 usage error or missing --repo; 124 timeout;
          127 unknown command; 128 setup error (auth, repo not found, bad --rev);
          70 internal error

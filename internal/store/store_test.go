@@ -1,46 +1,202 @@
 package store
 
 import (
+	"bytes"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/autowert66/explorerepo/internal/object"
-	"github.com/autowert66/explorerepo/internal/testutil"
 )
 
-func TestPutGetRoundTripAndGitCompat(t *testing.T) {
+func TestPutGetRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := Open(dir, 1<<20)
-	data := []byte("hello world\n")
-	oid := object.Hash(object.Blob, data)
-	if err := s.Put(oid, object.Blob, data); err != nil {
-		t.Fatal(err)
+	small := []byte("hello world\n")
+	big := bytes.Repeat([]byte("compressible "), 1000)
+	for _, d := range [][]byte{small, big} {
+		if err := s.Put(object.Hash(object.Blob, d), object.Blob, d); err != nil {
+			t.Fatal(err)
+		}
 	}
+	s.Close()
 	// fresh store (empty LRU) must read from disk
 	s2, _ := Open(dir, 1<<20)
-	ty, got, ok := s2.Get(oid)
-	if !ok || ty != object.Blob || string(got) != string(data) {
-		t.Fatalf("got %v %q %v", ty, got, ok)
-	}
-	if n, ok := s2.Size(oid); !ok || n != int64(len(data)) {
-		t.Fatalf("size %d %v", n, ok)
-	}
-	// the cache is a valid git object directory
-	out := runCatFile(t, filepath.Join(dir, "objects"), oid.String())
-	if out != "hello world" {
-		t.Fatalf("git cat-file: %q", out)
+	for _, d := range [][]byte{small, big} {
+		oid := object.Hash(object.Blob, d)
+		ty, got, ok := s2.Get(oid)
+		if !ok || ty != object.Blob || !bytes.Equal(got, d) {
+			t.Fatalf("got %v %d bytes %v", ty, len(got), ok)
+		}
+		if n, ok := s2.Size(oid); !ok || n != int64(len(d)) {
+			t.Fatalf("size %d %v", n, ok)
+		}
 	}
 }
 
-func runCatFile(t *testing.T, objdir, oid string) string {
-	t.Helper()
-	os.Setenv("GIT_OBJECT_DIRECTORY", objdir)
-	defer os.Unsetenv("GIT_OBJECT_DIRECTORY")
-	repo := t.TempDir()
-	testutil.Git(t, repo, nil, "init", "-q")
-	return testutil.Git(t, repo, nil, "cat-file", "-p", oid)
+func blob(i int, n int) (object.OID, []byte) {
+	d := make([]byte, n)
+	r := rand.New(rand.NewPCG(uint64(i), 1))
+	for j := range d {
+		d[j] = byte(r.Uint32())
+	}
+	return object.Hash(object.Blob, d), d
+}
+
+func TestSealAndReopen(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 1<<10)
+	s.segMax = 4 << 10
+	for i := 0; i < 50; i++ {
+		oid, d := blob(i, 1000)
+		s.Put(oid, object.Blob, d)
+		s.Flush()
+	}
+	s.Close()
+	idx, _ := filepath.Glob(filepath.Join(dir, "segs", "*.idx"))
+	if len(idx) < 5 {
+		t.Fatalf("expected several sealed segments, got %d", len(idx))
+	}
+	s2, _ := Open(dir, 1<<10)
+	for i := 0; i < 50; i++ {
+		oid, d := blob(i, 1000)
+		if _, got, ok := s2.Get(oid); !ok || !bytes.Equal(got, d) {
+			t.Fatalf("object %d lost", i)
+		}
+	}
+}
+
+func TestTornTailIsIgnoredAndOverwritten(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 1<<10)
+	oid, d := blob(1, 500)
+	s.Put(oid, object.Blob, d)
+	s.Close()
+	segs, _ := filepath.Glob(filepath.Join(dir, "segs", "*.dat"))
+	f, _ := os.OpenFile(segs[0], os.O_WRONLY|os.O_APPEND, 0)
+	f.Write(appendRecord(nil, oid, object.Blob, d)[:40]) // a crashed append
+	f.Close()
+
+	s2, _ := Open(dir, 1<<10)
+	if !s2.Has(oid) {
+		t.Fatal("record before the torn tail lost")
+	}
+	oid2, d2 := blob(2, 500)
+	s2.Put(oid2, object.Blob, d2)
+	s2.Close()
+	s3, _ := Open(dir, 1<<10)
+	if _, got, ok := s3.Get(oid2); !ok || !bytes.Equal(got, d2) {
+		t.Fatal("append after torn tail unreadable")
+	}
+}
+
+func TestCorruptRecordIsAMiss(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 1<<10)
+	oid, d := blob(1, 500)
+	s.Put(oid, object.Blob, d)
+	s.Close()
+	segs, _ := filepath.Glob(filepath.Join(dir, "segs", "*.dat"))
+	b, _ := os.ReadFile(segs[0])
+	b[len(b)-1] ^= 0xff
+	os.WriteFile(segs[0], b, 0o644)
+	s2, _ := Open(dir, 1<<10)
+	if _, _, ok := s2.Get(oid); ok {
+		t.Fatal("corrupt payload served")
+	}
+}
+
+func TestEvictionOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 1<<10)
+	s.segMax = 4 << 10
+	s.SetMaxBytes(16 << 10)
+	for i := 0; i < 60; i++ {
+		oid, d := blob(i, 1000)
+		s.Put(oid, object.Blob, d)
+		s.Flush()
+	}
+	if err := s.GC(false); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.Bytes > 16<<10 {
+		t.Fatalf("cache %d bytes exceeds limit", st.Bytes)
+	}
+	s.Close()
+	s2, _ := Open(dir, 1<<10)
+	first, _ := blob(0, 1000)
+	last, _ := blob(59, 1000)
+	if s2.Has(first) || !s2.Has(last) {
+		t.Fatalf("want oldest evicted and newest kept: first=%v last=%v", s2.Has(first), s2.Has(last))
+	}
+}
+
+func TestConcurrentStores(t *testing.T) {
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := Open(dir, 1<<10)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			s.segMax = 8 << 10
+			for i := 0; i < 40; i++ {
+				oid, d := blob(w*1000+i, 300)
+				s.Put(oid, object.Blob, d)
+				s.Flush()
+			}
+			s.Close()
+		}()
+	}
+	wg.Wait()
+	s, _ := Open(dir, 1<<10)
+	for w := 0; w < 4; w++ {
+		for i := 0; i < 40; i++ {
+			oid, d := blob(w*1000+i, 300)
+			if _, got, ok := s.Get(oid); !ok || !bytes.Equal(got, d) {
+				t.Fatalf("writer %d object %d lost", w, i)
+			}
+		}
+	}
+}
+
+func TestSeesOtherProcessWrites(t *testing.T) {
+	dir := t.TempDir()
+	reader, _ := Open(dir, 1<<10)
+	writer, _ := Open(dir, 1<<10)
+	oid, d := blob(1, 100)
+	if reader.Has(oid) {
+		t.Fatal("unexpected hit")
+	}
+	writer.Put(oid, object.Blob, d)
+	writer.Flush()
+	if !reader.Has(oid) {
+		t.Fatal("append by another store not seen")
+	}
+}
+
+func TestLegacyLayoutRetired(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "objects", "ab"), 0o755)
+	os.WriteFile(filepath.Join(dir, "objects", "ab", "cd"), []byte("x"), 0o644)
+	s, _ := Open(dir, 0)
+	if _, err := os.Stat(filepath.Join(dir, "objects")); err == nil {
+		t.Fatal("objects/ not retired")
+	}
+	if !s.Stats().Legacy {
+		t.Fatal("legacy files should be reported")
+	}
+	s.GC(true)
+	if s.Stats().Legacy {
+		t.Fatal("legacy files should be gone after a full gc")
+	}
 }
 
 func TestLRUEviction(t *testing.T) {
@@ -78,9 +234,46 @@ func TestCompleteMarker(t *testing.T) {
 	if s.IsComplete(oid) {
 		t.Fatal("not complete yet")
 	}
-	s.MarkComplete(oid)
+	s.MarkComplete(oid, 1)
 	s2, _ := Open(dir, 0)
 	if !s2.IsComplete(oid) {
 		t.Fatal("marker should persist")
+	}
+}
+
+func TestCompleteMarkerLapsesOnEviction(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, 1<<10)
+	s.segMax = 4 << 10
+	s.SetMaxBytes(12 << 10)
+	tree := object.Hash(object.Tree, nil)
+	s.Put(tree, object.Tree, nil)
+	s.Flush()
+	gen, ok := s.Gen(tree)
+	if !ok {
+		t.Fatal("no generation")
+	}
+	s.MarkComplete(tree, gen)
+	for i := 0; i < 40; i++ {
+		oid, d := blob(i, 1000)
+		s.Put(oid, object.Blob, d)
+		s.Flush()
+	}
+	s.GC(false)
+	s.Close()
+	s2, _ := Open(dir, 1<<10)
+	if s2.IsComplete(tree) {
+		t.Fatal("marker should lapse once its generation is evicted")
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]int64{"0": 0, "1048576": 1 << 20, "512M": 512 << 20, "2G": 2 << 30, "64KiB": 64 << 10} {
+		if got, err := ParseSize(in); err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := ParseSize("lots"); err == nil {
+		t.Error("want error")
 	}
 }
