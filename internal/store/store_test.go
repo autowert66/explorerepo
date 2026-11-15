@@ -14,7 +14,7 @@ import (
 
 func TestPutGetRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<20)
+	s, _ := openT(t, dir, 1<<20)
 	small := []byte("hello world\n")
 	big := bytes.Repeat([]byte("compressible "), 1000)
 	for _, d := range [][]byte{small, big} {
@@ -24,7 +24,7 @@ func TestPutGetRoundTrip(t *testing.T) {
 	}
 	s.Close()
 	// fresh store (empty LRU) must read from disk
-	s2, _ := Open(dir, 1<<20)
+	s2, _ := openT(t, dir, 1<<20)
 	for _, d := range [][]byte{small, big} {
 		oid := object.Hash(object.Blob, d)
 		ty, got, ok := s2.Get(oid)
@@ -48,7 +48,7 @@ func blob(i int, n int) (object.OID, []byte) {
 
 func TestSealAndReopen(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	s.segMax = 4 << 10
 	for i := 0; i < 50; i++ {
 		oid, d := blob(i, 1000)
@@ -60,7 +60,7 @@ func TestSealAndReopen(t *testing.T) {
 	if len(idx) < 5 {
 		t.Fatalf("expected several sealed segments, got %d", len(idx))
 	}
-	s2, _ := Open(dir, 1<<10)
+	s2, _ := openT(t, dir, 1<<10)
 	for i := 0; i < 50; i++ {
 		oid, d := blob(i, 1000)
 		if _, got, ok := s2.Get(oid); !ok || !bytes.Equal(got, d) {
@@ -71,7 +71,7 @@ func TestSealAndReopen(t *testing.T) {
 
 func TestTornTailIsIgnoredAndOverwritten(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	oid, d := blob(1, 500)
 	s.Put(oid, object.Blob, d)
 	s.Close()
@@ -80,14 +80,14 @@ func TestTornTailIsIgnoredAndOverwritten(t *testing.T) {
 	f.Write(appendRecord(nil, oid, object.Blob, d)[:40]) // a crashed append
 	f.Close()
 
-	s2, _ := Open(dir, 1<<10)
+	s2, _ := openT(t, dir, 1<<10)
 	if !s2.Has(oid) {
 		t.Fatal("record before the torn tail lost")
 	}
 	oid2, d2 := blob(2, 500)
 	s2.Put(oid2, object.Blob, d2)
 	s2.Close()
-	s3, _ := Open(dir, 1<<10)
+	s3, _ := openT(t, dir, 1<<10)
 	if _, got, ok := s3.Get(oid2); !ok || !bytes.Equal(got, d2) {
 		t.Fatal("append after torn tail unreadable")
 	}
@@ -95,7 +95,7 @@ func TestTornTailIsIgnoredAndOverwritten(t *testing.T) {
 
 func TestCorruptRecordIsAMiss(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	oid, d := blob(1, 500)
 	s.Put(oid, object.Blob, d)
 	s.Close()
@@ -103,7 +103,7 @@ func TestCorruptRecordIsAMiss(t *testing.T) {
 	b, _ := os.ReadFile(segs[0])
 	b[len(b)-1] ^= 0xff
 	os.WriteFile(segs[0], b, 0o644)
-	s2, _ := Open(dir, 1<<10)
+	s2, _ := openT(t, dir, 1<<10)
 	if _, _, ok := s2.Get(oid); ok {
 		t.Fatal("corrupt payload served")
 	}
@@ -111,7 +111,7 @@ func TestCorruptRecordIsAMiss(t *testing.T) {
 
 func TestEvictionOldestFirst(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	s.segMax = 4 << 10
 	s.SetMaxBytes(16 << 10)
 	for i := 0; i < 60; i++ {
@@ -126,7 +126,7 @@ func TestEvictionOldestFirst(t *testing.T) {
 		t.Fatalf("cache %d bytes exceeds limit", st.Bytes)
 	}
 	s.Close()
-	s2, _ := Open(dir, 1<<10)
+	s2, _ := openT(t, dir, 1<<10)
 	first, _ := blob(0, 1000)
 	last, _ := blob(59, 1000)
 	if s2.Has(first) || !s2.Has(last) {
@@ -141,7 +141,7 @@ func TestConcurrentStores(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s, err := Open(dir, 1<<10)
+			s, err := openT(t, dir, 1<<10)
 			if err != nil {
 				t.Error(err)
 				return
@@ -156,7 +156,7 @@ func TestConcurrentStores(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	for w := 0; w < 4; w++ {
 		for i := 0; i < 40; i++ {
 			oid, d := blob(w*1000+i, 300)
@@ -169,8 +169,8 @@ func TestConcurrentStores(t *testing.T) {
 
 func TestSeesOtherProcessWrites(t *testing.T) {
 	dir := t.TempDir()
-	reader, _ := Open(dir, 1<<10)
-	writer, _ := Open(dir, 1<<10)
+	reader, _ := openT(t, dir, 1<<10)
+	writer, _ := openT(t, dir, 1<<10)
 	oid, d := blob(1, 100)
 	if reader.Has(oid) {
 		t.Fatal("unexpected hit")
@@ -186,7 +186,7 @@ func TestLegacyLayoutRetired(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "objects", "ab"), 0o755)
 	os.WriteFile(filepath.Join(dir, "objects", "ab", "cd"), []byte("x"), 0o644)
-	s, _ := Open(dir, 0)
+	s, _ := openT(t, dir, 0)
 	if _, err := os.Stat(filepath.Join(dir, "objects")); err == nil {
 		t.Fatal("objects/ not retired")
 	}
@@ -200,7 +200,7 @@ func TestLegacyLayoutRetired(t *testing.T) {
 }
 
 func TestLRUEviction(t *testing.T) {
-	s, _ := Open("", 100)
+	s, _ := openT(t, "", 100)
 	for i := 0; i < 10; i++ {
 		d := make([]byte, 20)
 		d[0] = byte(i)
@@ -216,7 +216,7 @@ func TestLRUEviction(t *testing.T) {
 }
 
 func TestRefsTTL(t *testing.T) {
-	s, _ := Open(t.TempDir(), 0)
+	s, _ := openT(t, t.TempDir(), 0)
 	s.SaveRefs("k", &RefsEntry{FetchedAt: time.Now(), Refs: []RefEntry{{Name: "HEAD"}}})
 	if _, ok := s.LoadRefs("k", time.Minute); !ok {
 		t.Error("fresh entry should load")
@@ -229,13 +229,13 @@ func TestRefsTTL(t *testing.T) {
 
 func TestCompleteMarker(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 0)
+	s, _ := openT(t, dir, 0)
 	oid := object.Hash(object.Tree, nil)
 	if s.IsComplete(oid) {
 		t.Fatal("not complete yet")
 	}
 	s.MarkComplete(oid, 1)
-	s2, _ := Open(dir, 0)
+	s2, _ := openT(t, dir, 0)
 	if !s2.IsComplete(oid) {
 		t.Fatal("marker should persist")
 	}
@@ -243,7 +243,7 @@ func TestCompleteMarker(t *testing.T) {
 
 func TestCompleteMarkerLapsesOnEviction(t *testing.T) {
 	dir := t.TempDir()
-	s, _ := Open(dir, 1<<10)
+	s, _ := openT(t, dir, 1<<10)
 	s.segMax = 4 << 10
 	s.SetMaxBytes(12 << 10)
 	tree := object.Hash(object.Tree, nil)
@@ -261,7 +261,7 @@ func TestCompleteMarkerLapsesOnEviction(t *testing.T) {
 	}
 	s.GC(false)
 	s.Close()
-	s2, _ := Open(dir, 1<<10)
+	s2, _ := openT(t, dir, 1<<10)
 	if s2.IsComplete(tree) {
 		t.Fatal("marker should lapse once its generation is evicted")
 	}
@@ -276,4 +276,14 @@ func TestParseSize(t *testing.T) {
 	if _, err := ParseSize("lots"); err == nil {
 		t.Error("want error")
 	}
+}
+
+// openT opens a store that is closed when the test ends, so no segment file
+// is still open when the temporary directory is removed (Windows refuses).
+func openT(t *testing.T, dir string, memMax int64) (*Store, error) {
+	s, err := Open(dir, memMax)
+	if err == nil {
+		t.Cleanup(func() { s.Close() })
+	}
+	return s, err
 }
