@@ -64,6 +64,8 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	p, ok := env.parse("log", args, []Opt{
 		{Short: 'n', Arg: true}, {Long: "oneline"}, {Long: "max-count", Arg: true, Key: "n"},
 		{Long: "decorate"}, {Long: "no-decorate"},
+		{Long: "format", Arg: true}, {Long: "pretty", Arg: true}, {Long: "date", Arg: true},
+		{Long: "no-color"},
 	}, "n")
 	if !ok {
 		return ExitUsage
@@ -77,6 +79,25 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	}
 	if len(p.Args) > 1 {
 		return env.Unsupported("log", "path filtering", "log shows the history of the whole revision")
+	}
+	// --format is --pretty=tformat: (each commit ends with a newline), while
+	// --pretty=format: only separates commits. --format wins over --pretty.
+	var tmpl string
+	var tformat, oneline bool
+	switch {
+	case p.Has("format"):
+		tmpl, tformat = p.Val("format"), true
+	case p.Has("pretty"):
+		var okp bool
+		if tmpl, tformat, oneline, okp = env.prettySpec(p.Val("pretty")); !okp {
+			return ExitUsage
+		}
+	case p.Has("oneline"):
+		oneline = true
+	}
+	date, ok := parseLogDate(p.Val("date"))
+	if !ok {
+		return env.usage("log", "unknown date format %s", p.Val("date"))
 	}
 	var start object.OID
 	if len(p.Args) == 1 {
@@ -96,7 +117,8 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	}
 	// Ref decorations follow git's log.decorate=auto: shown at a human
 	// terminal, off for pipes and agents. --decorate / --no-decorate force it;
-	// like git, the last one on the command line wins.
+	// like git, the last one on the command line wins. A custom format needs
+	// them too when it asks for %d or %D.
 	decorate := env.Human
 	for _, a := range args {
 		if a == "--" {
@@ -111,18 +133,30 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	}
 	var dec map[object.OID][]deco
 	head := ""
-	if decorate {
+	if decorate || strings.Contains(tmpl, "%d") || strings.Contains(tmpl, "%D") {
 		dec, head = env.decorations(ctx)
 	}
+	now := time.Now()
+	if tmpl != "" {
+		for i, e := range entries {
+			if i > 0 && !tformat {
+				env.Stdout.WriteString("\n")
+			}
+			env.Stdout.WriteString(env.renderLogFormat(tmpl, logView{oid: e.OID, ci: e.Commit, dec: dec[e.OID], head: head}, date, now))
+			if tformat {
+				env.Stdout.WriteString("\n")
+			}
+		}
+		return ExitOK
+	}
 	for i, e := range entries {
-		msg := strings.TrimRight(e.Commit.Message, "\n")
 		refs := ""
 		if decorate {
 			refs = env.decorate(dec[e.OID], head)
 		}
-		if p.Has("oneline") {
-			subj, _, _ := strings.Cut(msg, "\n")
-			env.Stdout.WriteString(env.Color.Yellow(e.OID.String()[:7]))
+		if oneline {
+			subj, _ := messageParts(e.Commit.Message)
+			env.Stdout.WriteString(env.Color.Yellow(abbrevOID(e.OID)))
 			env.Stdout.WriteString(refs)
 			env.Stdout.Printf(" %s\n", subj)
 			continue
@@ -132,12 +166,34 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 		}
 		env.Stdout.WriteString(env.Color.Yellow("commit " + e.OID.String()))
 		env.Stdout.WriteString(refs)
-		env.Stdout.Printf("\nAuthor: %s\nDate:   %s\n\n", authorName(e.Commit.Author), e.Commit.AuthorTime.Format("Mon Jan _2 15:04:05 2006 -0700"))
-		for _, l := range strings.Split(msg, "\n") {
+		env.Stdout.Printf("\nAuthor: %s\nDate:   %s\n\n", authorName(e.Commit.Author), formatLogDate(e.Commit.AuthorTime, date, now))
+		for _, l := range strings.Split(strings.TrimRight(e.Commit.Message, "\n"), "\n") {
 			env.Stdout.Printf("    %s\n", l)
 		}
 	}
 	return ExitOK
+}
+
+// prettySpec resolves a --pretty value into a rendering mode. tmpl is a custom
+// format template ("" for a preset), tformat says the template terminates every
+// commit with a newline, and oneline selects the one-line preset.
+func (e *Env) prettySpec(v string) (tmpl string, tformat, oneline, ok bool) {
+	if rest, found := strings.CutPrefix(v, "tformat:"); found {
+		return rest, true, false, true
+	}
+	if rest, found := strings.CutPrefix(v, "format:"); found {
+		return rest, false, false, true
+	}
+	switch v {
+	case "oneline":
+		// Unlike the --oneline flag (abbreviated hash plus decorations), the
+		// oneline preset is a full hash and the subject.
+		return "%H %s", true, false, true
+	case "medium", "default":
+		return "", false, false, true
+	}
+	e.Errf("log", "invalid --pretty format: %s", v)
+	return "", false, false, false
 }
 
 // decoKind is the type of a ref shown by `log --decorate`.
@@ -200,6 +256,16 @@ func (e *Env) decorations(ctx context.Context) (map[object.OID][]deco, string) {
 // decorate renders the " (HEAD -> main, origin/main, tag: v1)" suffix git shows
 // after a commit hash, or "" when the commit has no refs.
 func (e *Env) decorate(ds []deco, head string) string {
+	inner := e.decorateInner(ds, head)
+	if inner == "" {
+		return ""
+	}
+	return e.Color.Yellow(" (") + inner + e.Color.Yellow(")")
+}
+
+// decorateInner renders the ref list without git's wrapping parentheses, as in
+// the %D placeholder ("HEAD -> main, tag: v1"), or "" when the commit has no refs.
+func (e *Env) decorateInner(ds []deco, head string) string {
 	if len(ds) == 0 {
 		return ""
 	}
@@ -210,7 +276,6 @@ func (e *Env) decorate(ds []deco, head string) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(e.Color.Yellow(" ("))
 	first := true
 	for _, d := range ds {
 		if d.kind == decoLocal && d.ref == head {
@@ -235,11 +300,10 @@ func (e *Env) decorate(ds []deco, head string) string {
 			b.WriteString(e.Color.BoldYellow("tag: " + d.name))
 		}
 	}
-	b.WriteString(e.Color.Yellow(")"))
 	return b.String()
 }
 
-const gitUsage = "only these git subcommands are available: log [-n N] [--oneline] [--decorate|--no-decorate], show REV:PATH, ls-tree [-r] [-d] [--name-only] REV [PATH], rev-parse [REV]"
+const gitUsage = "only these git subcommands are available: log [-n N] [--oneline] [--format FMT] [--pretty FMT] [--date MODE] [--decorate|--no-decorate], show REV:PATH, ls-tree [-r] [-d] [--name-only] REV [PATH], rev-parse [REV]"
 
 func gitCmd(ctx context.Context, env *Env, args []string) int {
 	if len(args) == 0 {

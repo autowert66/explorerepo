@@ -166,12 +166,21 @@ var helpDetail = map[string]string{
   'command -v NAME' report the same set (bare names). Use it to check a tool exists before
   running it; do not fall back to a worse tool because the probe printed a name, not a path.
 `,
-	"log": `log [-n N] [--oneline] [--decorate|--no-decorate] [REV]
+	"log": `log [-n N] [--oneline] [--format FMT] [--pretty FMT] [--date MODE] [--decorate|--no-decorate] [REV]
   Commit history of REV (default: the opened revision), newest first. Whole repository, no path
   filtering. At a terminal the hash is colored and each commit is followed by its refs as git
   shows them: (HEAD -> branch, branches, remote branches, tag: name). The refs are plain text,
   not color: they appear whenever stdout is a terminal, or with --decorate, and never into a
   pipe. --no-decorate turns them off.
+
+  --format FMT (alias --pretty=format:FMT; --pretty=tformat:FMT adds a trailing newline) prints
+  one commit per FMT, the usual git placeholders: %H %h (hash), %T %t (tree), %P %p (parents),
+  %an %ae %al %aN %aE %aL and %cn %ce %cl %cN %cE %cL (author/committer), %ad %aD %ar %at %ai %aI
+  and %cd %cD %cr %ct %ci %cI (dates), %s %f (subject), %b %B (body), %d %D (refs), %n, %xNN,
+  %%. --date MODE selects the %ad/%cd form and the default log's Date line: default, short,
+  iso, iso-strict, rfc, relative, raw, unix (append -local for the machine's timezone). Unknown
+  placeholders are printed verbatim, as git does; %C color directives are accepted and ignored.
+  --pretty also takes oneline and medium.
 `,
 }
 
@@ -192,7 +201,7 @@ SEARCH    grep [-rRnivwxlLcohHFEGPIaqs] [-m N] [-A|-B|-C N] [-e PAT]... PATTERN 
 TEXT      sort [-r -n -u -f -s -h] [-k N[,M]] [-t C]   uniq [-c -d -u -i]   cut -d C -f LIST | -c LIST [-s]
           tr [-d -s -c] SET1 [SET2]   xargs [-n N | -I R] [-0] [-r] CMD...   basename dirname tee
 REPO      refs [PREFIX]                list branches/tags (HEAD, refs/heads/, refs/tags/ by default)
-          log [-n N] [--oneline] [--decorate|--no-decorate] [REV]  history of the revision (no path filter)
+          log [-n N] [--oneline] [--format FMT] [--date MODE] [REV]  history of the revision
           git log | git show REV:PATH | git ls-tree [-r -d --name-only] REV [PATH] | git rev-parse [REV]
           pull [-f] PATH [DEST]        copy a file/dir to the real disk (see 'help pull')
 SHELL     pipes, && || ; $(...), for/while/if, globs (src/*.go), redirect to /dev/null, cd, pwd, echo,

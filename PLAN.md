@@ -221,8 +221,8 @@ Text utilities (stdin/file)
 
 Repo-specific
 - `refs [PREFIX]` — ls-refs (`refs/heads/`, `refs/tags/` by default), prints `<oid> <name>`; marks HEAD's target.
-- `log [-n N] [--oneline]` — fetch `want <commit>` + `deepen N` + `filter tree:0`; print commits (no path filtering — say so in help).
-- `git` — minimal shim, because agents will try it: `git log [-n N] [--oneline]`, `git show REV:PATH` (resolve REV, read path), `git ls-tree [-r] [--name-only] REV [PATH]`, `git rev-parse HEAD`. Anything else → "only these git subcommands are available".
+- `log [-n N] [--oneline] [--format FMT] [--date MODE]` — fetch `want <commit>` + `deepen N` + `filter tree:0`; print commits (no path filtering — say so in help). `--format`/`--pretty` expand git's pretty placeholders and `--date` picks the date form.
+- `git` — minimal shim, because agents will try it: `git log [-n N] [--oneline] [--format FMT] [--pretty FMT] [--date MODE]`, `git show REV:PATH` (resolve REV, read path), `git ls-tree [-r] [--name-only] REV [PATH]`, `git rev-parse HEAD`. Anything else → "only these git subcommands are available".
 - `pull [-f] PATH [DEST]` — the only host-FS writer (see §7).
 - `help [cmd]` — concise manual (see §8).
 

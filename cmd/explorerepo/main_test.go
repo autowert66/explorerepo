@@ -391,6 +391,57 @@ func TestLogDecorations(t *testing.T) {
 	}
 }
 
+// TestLogFormat checks log/git log --format, --pretty and --date against the
+// real git CLI on the fixture repository.
+func TestLogFormat(t *testing.T) {
+	f := testutil.NewFixture(t)
+	dates := []string{"default", "short", "iso", "iso-strict", "rfc", "relative", "raw", "unix"}
+	formats := []string{
+		"%H", "%h %s", "%H %T %P %p", "%an <%ae> %al", "%cn %ce %cl",
+		"%ad|%aD|%ar|%at|%ai|%aI", "%cd|%cD|%cr|%ct|%ci|%cI",
+		"%d", "%D", "%f", "%b", "%B", "%n%%%x41%q", "%C(yellow)%h%Creset %s", "%m %G?",
+	}
+	for _, format := range formats {
+		for _, date := range dates {
+			want := testutil.Git(t, f.Bare, nil, "--no-pager", "log", "--date="+date, "--format="+format)
+			script := "git log --date=" + date + " --format='" + format + "'"
+			out, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", script)
+			if code != 0 || strings.TrimSpace(out) != want {
+				t.Errorf("%s: code %d, out %q, err %q; want %q", script, code, out, errOut, want)
+			}
+		}
+	}
+	// --format terminates every commit with a newline; --pretty=format: does not.
+	withNL, _, _ := exec(t, "", "--repo", f.Bare, "--color=never", "-c", "git log --format=%H")
+	noNL, _, _ := exec(t, "", "--repo", f.Bare, "--color=never", "-c", "git log --pretty=format:%H")
+	if !strings.HasSuffix(withNL, "\n") || strings.HasSuffix(noNL, "\n") {
+		t.Errorf("--format/--pretty=format: trailing newline: %q / %q", withNL, noNL)
+	}
+	// Presets and the default block match git too.
+	for _, args := range [][]string{
+		{"log"},
+		{"log", "-1"},
+		{"log", "--oneline"},
+		{"log", "--pretty=oneline"},
+		{"log", "--pretty=medium"},
+		{"log", "--date=short"},
+		{"log", "--date=relative"},
+	} {
+		want := testutil.Git(t, f.Bare, nil, append([]string{"--no-pager"}, args...)...)
+		script := "git " + strings.Join(args, " ")
+		out, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", script)
+		if code != 0 || strings.TrimSpace(out) != want {
+			t.Errorf("%s: code %d, out %q, err %q; want %q", script, code, out, errOut, want)
+		}
+	}
+	// Rejected options exit 2 with a message.
+	for _, script := range []string{"git log --date=bogus", "git log --pretty=bogus"} {
+		if _, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", script); code != 2 || errOut == "" {
+			t.Errorf("%s: code %d, err %q", script, code, errOut)
+		}
+	}
+}
+
 // run2 is exec without resetting the color environment.
 func run2(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
