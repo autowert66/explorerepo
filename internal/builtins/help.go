@@ -180,7 +180,7 @@ var helpDetail = map[string]string{
   %%. --date MODE selects the %ad/%cd form and the default log's Date line: default, short,
   iso, iso-strict, rfc, relative, raw, unix (append -local for the machine's timezone). Unknown
   placeholders are printed verbatim, as git does; %C color directives are accepted and ignored.
-  --pretty also takes oneline and medium.
+  --pretty also takes oneline and medium. --no-color turns off color for this command.
 `,
 }
 

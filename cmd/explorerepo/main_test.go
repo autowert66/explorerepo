@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -399,7 +400,7 @@ func TestLogFormat(t *testing.T) {
 	formats := []string{
 		"%H", "%h %s", "%H %T %P %p", "%an <%ae> %al", "%cn %ce %cl",
 		"%ad|%aD|%ar|%at|%ai|%aI", "%cd|%cD|%cr|%ct|%ci|%cI",
-		"%d", "%D", "%f", "%b", "%B", "%n%%%x41%q", "%C(yellow)%h%Creset %s", "%m %G?",
+		"%d", "%D", "%f", "%b", "%B", "%n%%%x41%q", "%C(yellow)%h%Creset %s", "%m %G? %GT",
 	}
 	for _, format := range formats {
 		for _, date := range dates {
@@ -435,10 +436,85 @@ func TestLogFormat(t *testing.T) {
 		}
 	}
 	// Rejected options exit 2 with a message.
-	for _, script := range []string{"git log --date=bogus", "git log --pretty=bogus"} {
+	for _, script := range []string{"git log --date=bogus", "git log --date=", "git log --pretty=bogus", "git log --pretty=default"} {
 		if _, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", script); code != 2 || errOut == "" {
 			t.Errorf("%s: code %d, err %q", script, code, errOut)
 		}
+	}
+	// An empty template is suppressed: --format= and tformat: print nothing,
+	// while format: leaves one separator newline per commit after the first.
+	commits := len(strings.Split(testutil.Git(t, f.Bare, nil, "--no-pager", "log", "--format=%H"), "\n"))
+	for _, c := range []struct{ script, want string }{
+		{"git log --format=", ""},
+		{"git log --pretty=", ""},
+		{"git log --pretty=tformat:", ""},
+		{"git log --pretty=format:", strings.Repeat("\n", commits-1)},
+	} {
+		out, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", c.script)
+		if code != 0 || out != c.want {
+			t.Errorf("%s: code %d, out %q, err %q; want %q", c.script, code, out, errOut, c.want)
+		}
+	}
+	// --format, --pretty and --oneline apply left to right (the last wins).
+	for _, args := range [][]string{
+		{"log", "-1", "--format=%H", "--oneline"},
+		{"log", "-1", "--oneline", "--pretty=oneline"},
+		{"log", "-1", "--pretty=oneline", "--decorate"},
+	} {
+		want := testutil.Git(t, f.Bare, nil, append([]string{"--no-pager"}, args...)...)
+		script := "git " + strings.Join(args, " ")
+		out, errOut, code := exec(t, "", "--repo", f.Bare, "--color=never", "-c", script)
+		if code != 0 || strings.TrimSpace(out) != want {
+			t.Errorf("%s: code %d, out %q, err %q; want %q", script, code, out, errOut, want)
+		}
+	}
+}
+
+// TestLogDefaultBlockEdges covers the default (medium) block for a merge commit
+// (the Merge: line) and an empty commit message, compared byte-for-byte with git.
+func TestLogDefaultBlockEdges(t *testing.T) {
+	tmp := t.TempDir()
+	work := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, work, nil, "init", "-q", "-b", "main")
+	testutil.Git(t, work, nil, "commit", "-q", "--allow-empty", "-m", "base")
+	testutil.Git(t, work, nil, "checkout", "-q", "-b", "side")
+	if err := os.WriteFile(filepath.Join(work, "s.txt"), []byte("s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, work, nil, "add", "-A")
+	testutil.Git(t, work, nil, "commit", "-q", "-m", "side")
+	testutil.Git(t, work, nil, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(work, "m.txt"), []byte("m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, work, nil, "add", "-A")
+	testutil.Git(t, work, nil, "commit", "-q", "-m", "main")
+	testutil.Git(t, work, nil, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+	testutil.Git(t, work, nil, "commit", "-q", "--allow-empty", "--allow-empty-message", "-m", "")
+	bare := filepath.Join(tmp, "bare.git")
+	testutil.Git(t, tmp, nil, "clone", "-q", "--bare", work, bare)
+	testutil.Git(t, bare, nil, "config", "uploadpack.allowFilter", "true")
+	testutil.Git(t, bare, nil, "config", "uploadpack.allowAnySHA1InWant", "true")
+	testutil.Git(t, bare, nil, "repack", "-adf", "-q")
+
+	// git's helper trims, and our last line ends with a newline, so the bytes
+	// should equal git's trimmed output plus that newline.
+	for _, script := range []string{"git log", "git log -1", "git log -2"} {
+		want := testutil.Git(t, bare, nil, append([]string{"--no-pager"}, strings.Fields(script)[1:]...)...)
+		out, errOut, code := exec(t, "", "--repo", bare, "--color=never", "-c", script)
+		if code != 0 || out != want+"\n" {
+			t.Errorf("%s: code %d, out %q, err %q; want %q + newline", script, code, out, errOut, want)
+		}
+	}
+	out, _, _ := exec(t, "", "--repo", bare, "--color=never", "-c", "git log")
+	if !strings.Contains(out, "\nMerge: ") {
+		t.Errorf("merge commit has no Merge: line:\n%s", out)
+	}
+	if strings.Contains(out, "\n    \n") {
+		t.Errorf("empty message left an indented blank line:\n%q", out)
 	}
 }
 

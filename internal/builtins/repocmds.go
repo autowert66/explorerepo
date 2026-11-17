@@ -80,24 +80,18 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	if len(p.Args) > 1 {
 		return env.Unsupported("log", "path filtering", "log shows the history of the whole revision")
 	}
-	// --format is --pretty=tformat: (each commit ends with a newline), while
-	// --pretty=format: only separates commits. --format wins over --pretty.
-	var tmpl string
-	var tformat, oneline bool
-	switch {
-	case p.Has("format"):
-		tmpl, tformat = p.Val("format"), true
-	case p.Has("pretty"):
-		var okp bool
-		if tmpl, tformat, oneline, okp = env.prettySpec(p.Val("pretty")); !okp {
-			return ExitUsage
-		}
-	case p.Has("oneline"):
-		oneline = true
-	}
-	date, ok := parseLogDate(p.Val("date"))
+	pretty, ok := env.logPretty(args)
 	if !ok {
-		return env.usage("log", "unknown date format %s", p.Val("date"))
+		return ExitUsage
+	}
+	date := logDate{mode: "default"}
+	if p.Has("date") {
+		if date, ok = parseLogDate(p.Val("date")); !ok {
+			return env.usage("log", "unknown date format %s", p.Val("date"))
+		}
+	}
+	if p.Has("no-color") {
+		env.Color = Styler{} // git's --no-color applies to this command only
 	}
 	var start object.OID
 	if len(p.Args) == 1 {
@@ -133,17 +127,18 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 	}
 	var dec map[object.OID][]deco
 	head := ""
-	if decorate || strings.Contains(tmpl, "%d") || strings.Contains(tmpl, "%D") {
+	if decorate || strings.Contains(pretty.tmpl, "%d") || strings.Contains(pretty.tmpl, "%D") {
 		dec, head = env.decorations(ctx)
 	}
 	now := time.Now()
-	if tmpl != "" {
+	if pretty.custom {
 		for i, e := range entries {
-			if i > 0 && !tformat {
+			if i > 0 && !pretty.tformat {
 				env.Stdout.WriteString("\n")
 			}
-			env.Stdout.WriteString(env.renderLogFormat(tmpl, logView{oid: e.OID, ci: e.Commit, dec: dec[e.OID], head: head}, date, now))
-			if tformat {
+			env.Stdout.WriteString(env.renderLogFormat(pretty.tmpl, logView{oid: e.OID, ci: e.Commit, dec: dec[e.OID], head: head}, date, now))
+			// An empty template is suppressed entirely, as git does.
+			if pretty.tformat && pretty.tmpl != "" {
 				env.Stdout.WriteString("\n")
 			}
 		}
@@ -154,9 +149,13 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 		if decorate {
 			refs = env.decorate(dec[e.OID], head)
 		}
-		if oneline {
+		if pretty.oneline {
+			hash := e.OID.String()
+			if pretty.abbrev {
+				hash = abbrevOID(e.OID)
+			}
 			subj, _ := messageParts(e.Commit.Message)
-			env.Stdout.WriteString(env.Color.Yellow(abbrevOID(e.OID)))
+			env.Stdout.WriteString(env.Color.Yellow(hash))
 			env.Stdout.WriteString(refs)
 			env.Stdout.Printf(" %s\n", subj)
 			continue
@@ -166,34 +165,90 @@ func logCmd(ctx context.Context, env *Env, args []string) int {
 		}
 		env.Stdout.WriteString(env.Color.Yellow("commit " + e.OID.String()))
 		env.Stdout.WriteString(refs)
-		env.Stdout.Printf("\nAuthor: %s\nDate:   %s\n\n", authorName(e.Commit.Author), formatLogDate(e.Commit.AuthorTime, date, now))
-		for _, l := range strings.Split(strings.TrimRight(e.Commit.Message, "\n"), "\n") {
-			env.Stdout.Printf("    %s\n", l)
+		env.Stdout.WriteString("\n")
+		if len(e.Commit.Parents) > 1 {
+			ps := make([]string, len(e.Commit.Parents))
+			for j, par := range e.Commit.Parents {
+				ps[j] = abbrevOID(par)
+			}
+			env.Stdout.Printf("Merge: %s\n", strings.Join(ps, " "))
+		}
+		env.Stdout.Printf("Author: %s\nDate:   %s\n", authorName(e.Commit.Author), formatLogDate(e.Commit.AuthorTime, date, now))
+		if msg := strings.TrimRight(e.Commit.Message, "\n"); msg != "" {
+			env.Stdout.WriteString("\n")
+			for _, l := range strings.Split(msg, "\n") {
+				env.Stdout.Printf("    %s\n", l)
+			}
 		}
 	}
 	return ExitOK
 }
 
-// prettySpec resolves a --pretty value into a rendering mode. tmpl is a custom
-// format template ("" for a preset), tformat says the template terminates every
-// commit with a newline, and oneline selects the one-line preset.
-func (e *Env) prettySpec(v string) (tmpl string, tformat, oneline, ok bool) {
-	if rest, found := strings.CutPrefix(v, "tformat:"); found {
-		return rest, true, false, true
+// logPrettyOpts is how --format/--pretty/--oneline resolved. git applies them
+// left to right (the last one wins), and --oneline also abbreviates hashes.
+type logPrettyOpts struct {
+	custom  bool   // a template from --format or --pretty=format:/tformat:
+	tmpl    string // the template
+	tformat bool   // terminate every commit with a newline (--format, tformat:)
+	oneline bool   // the oneline preset (hash, refs, subject)
+	abbrev  bool   // abbreviated hash (--oneline)
+}
+
+// logPretty scans the command line for the pretty options, honoring git's
+// left-to-right precedence instead of a fixed priority between them.
+func (e *Env) logPretty(args []string) (logPrettyOpts, bool) {
+	var o logPrettyOpts
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			return o, true
+		case a == "--oneline":
+			o = logPrettyOpts{oneline: true, abbrev: true}
+		case a == "--format":
+			if i+1 < len(args) {
+				i++
+				o = logPrettyOpts{custom: true, tmpl: args[i], tformat: true}
+			}
+		case strings.HasPrefix(a, "--format="):
+			o = logPrettyOpts{custom: true, tmpl: a[len("--format="):], tformat: true}
+		case a == "--pretty":
+			if i+1 < len(args) {
+				i++
+				var ok bool
+				if o, ok = e.prettySpec(args[i], o.abbrev); !ok {
+					return o, false
+				}
+			}
+		case strings.HasPrefix(a, "--pretty="):
+			var ok bool
+			if o, ok = e.prettySpec(a[len("--pretty="):], o.abbrev); !ok {
+				return o, false
+			}
+		}
 	}
-	if rest, found := strings.CutPrefix(v, "format:"); found {
-		return rest, false, false, true
-	}
-	switch v {
-	case "oneline":
-		// Unlike the --oneline flag (abbreviated hash plus decorations), the
-		// oneline preset is a full hash and the subject.
-		return "%H %s", true, false, true
-	case "medium", "default":
-		return "", false, false, true
+	return o, true
+}
+
+// prettySpec resolves one --pretty value. An empty value and an empty
+// tformat:/format: template are accepted: git prints nothing for tformat: and
+// one separator newline per commit for format:.
+func (e *Env) prettySpec(v string, abbrev bool) (logPrettyOpts, bool) {
+	switch {
+	case v == "":
+		return logPrettyOpts{custom: true, tformat: true, abbrev: abbrev}, true
+	case strings.HasPrefix(v, "tformat:"):
+		return logPrettyOpts{custom: true, tmpl: v[len("tformat:"):], tformat: true, abbrev: abbrev}, true
+	case strings.HasPrefix(v, "format:"):
+		return logPrettyOpts{custom: true, tmpl: v[len("format:"):], abbrev: abbrev}, true
+	case v == "oneline":
+		// Unlike the --oneline flag, the preset does not abbreviate unless
+		// --oneline also appears.
+		return logPrettyOpts{oneline: true, abbrev: abbrev}, true
+	case v == "medium":
+		return logPrettyOpts{abbrev: abbrev}, true
 	}
 	e.Errf("log", "invalid --pretty format: %s", v)
-	return "", false, false, false
+	return logPrettyOpts{}, false
 }
 
 // decoKind is the type of a ref shown by `log --decorate`.

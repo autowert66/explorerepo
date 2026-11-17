@@ -18,9 +18,6 @@ type logDate struct {
 // parseLogDate resolves a --date value. It reports false for a name git does
 // not know, so the caller can reject it.
 func parseLogDate(v string) (logDate, bool) {
-	if v == "" {
-		return logDate{mode: "default"}, true
-	}
 	local := false
 	if rest, ok := strings.CutSuffix(v, "-local"); ok {
 		local, v = true, rest
@@ -100,6 +97,11 @@ func formatLogDate(t time.Time, d logDate, now time.Time) string {
 	case "raw":
 		return strconv.FormatInt(t.Unix(), 10) + " " + tzText(tzNumber(t))
 	default:
+		// git hides the zone in the normal form when it is local
+		// (show_date_normal: hide.tz = local || tz == human_tz).
+		if d.local {
+			return t.Format("Mon Jan 2 15:04:05 2006")
+		}
 		return t.Format("Mon Jan 2 15:04:05 2006 ") + tzText(tzNumber(t))
 	}
 }
@@ -320,11 +322,18 @@ func (e *Env) renderLogFormat(tmpl string, v logView, d logDate, now time.Time) 
 			}
 			i = renderIdentity(&b, tmpl, i, c, sig, tm, date, now)
 		case 'C':
-			i = skipColorDirective(tmpl, i)
+			if j, ok := skipColorDirective(tmpl, i); ok {
+				i = j
+			} else {
+				b.WriteByte('%')
+				b.WriteByte('C')
+			}
 		case 'x':
 			i = renderHexByte(&b, tmpl, i)
 		case 'G':
 			i = renderSignature(&b, tmpl, i)
+		case 'g':
+			i = renderReflog(&b, tmpl, i)
 		default:
 			b.WriteByte('%')
 			b.WriteByte(c)
@@ -369,25 +378,25 @@ func renderIdentity(b *strings.Builder, tmpl string, i int, who byte, sig string
 	return i + 1
 }
 
-// skipColorDirective consumes a %C(...) or %C<name> directive, returning the
-// index of its last byte. Color is controlled by the shell's --color, so the
-// directive itself produces nothing.
-func skipColorDirective(tmpl string, i int) int {
-	j := i + 1
-	if j < len(tmpl) && tmpl[j] == '(' {
-		if end := strings.IndexByte(tmpl[j:], ')'); end >= 0 {
-			return j + end
+// skipColorDirective consumes a %C(...) or %C<name> color directive, following
+// git's parse_color: %C(name) runs to the closing paren, and only the bare
+// words red/green/blue/reset are recognized without parentheses. It returns
+// the index of the last byte consumed, or ok=false for a %C git would print
+// literally. Color is controlled by the shell's --color, so nothing is emitted.
+func skipColorDirective(tmpl string, i int) (int, bool) {
+	rest := tmpl[i+1:]
+	if strings.HasPrefix(rest, "(") {
+		if end := strings.IndexByte(rest, ')'); end >= 0 {
+			return i + 1 + end, true
 		}
-		return len(tmpl) - 1
+		return i, false // no closing paren: git prints %C literally
 	}
-	for j < len(tmpl) && isAlphaByte(tmpl[j]) {
-		j++
+	for _, name := range []string{"red", "green", "blue", "reset"} {
+		if strings.HasPrefix(rest, name) {
+			return i + len(name), true
+		}
 	}
-	return j - 1
-}
-
-func isAlphaByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	return i, false
 }
 
 // renderHexByte expands %xNN. It returns the index of the last byte consumed.
@@ -403,8 +412,23 @@ func renderHexByte(b *strings.Builder, tmpl string, i int) int {
 	return i
 }
 
-// renderSignature handles %G?: commits here are never signature-verified, so
-// the status is "N" and the signer fields are empty.
+// renderReflog handles %g*: a plain log has no reflog context, so git expands
+// these to the empty string. Unknown %g sequences are copied through.
+func renderReflog(b *strings.Builder, tmpl string, i int) int {
+	if i+1 < len(tmpl) {
+		switch tmpl[i+1] {
+		case 'D', 'd', 's', 'n', 'N', 'e', 'E':
+			return i + 1
+		}
+	}
+	b.WriteByte('%')
+	b.WriteByte('g')
+	return i
+}
+
+// renderSignature handles %G*: commits here are never signature-verified, so
+// the status is "N", the trust level is "undefined" and the signer fields are
+// empty.
 func renderSignature(b *strings.Builder, tmpl string, i int) int {
 	if i+1 >= len(tmpl) {
 		b.WriteByte('%')
@@ -414,7 +438,9 @@ func renderSignature(b *strings.Builder, tmpl string, i int) int {
 	switch tmpl[i+1] {
 	case '?':
 		b.WriteByte('N')
-	case 'S', 'K', 'F', 'P', 'T', 'G':
+	case 'T':
+		b.WriteString("undefined") // gpg_trust_level_to_str(TRUST_UNDEFINED)
+	case 'S', 'K', 'F', 'P', 'G':
 		// empty without verification
 	default:
 		b.WriteByte('%')

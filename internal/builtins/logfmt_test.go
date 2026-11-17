@@ -1,11 +1,45 @@
 package builtins
 
 import (
+	"io"
 	"testing"
 	"time"
 
 	"github.com/autowert66/explorerepo/internal/object"
 )
+
+func TestLogPretty(t *testing.T) {
+	env := &Env{Stderr: io.Discard}
+	cases := []struct {
+		args []string
+		want logPrettyOpts
+		ok   bool
+	}{
+		{nil, logPrettyOpts{}, true},
+		{[]string{"--oneline"}, logPrettyOpts{oneline: true, abbrev: true}, true},
+		{[]string{"--pretty=oneline"}, logPrettyOpts{oneline: true}, true},
+		{[]string{"--pretty", "format:%h %s"}, logPrettyOpts{custom: true, tmpl: "%h %s"}, true},
+		{[]string{"--pretty=tformat:%h"}, logPrettyOpts{custom: true, tmpl: "%h", tformat: true}, true},
+		{[]string{"--format=%H"}, logPrettyOpts{custom: true, tmpl: "%H", tformat: true}, true},
+		{[]string{"--format", "%H"}, logPrettyOpts{custom: true, tmpl: "%H", tformat: true}, true},
+		{[]string{"--format="}, logPrettyOpts{custom: true, tformat: true}, true},
+		{[]string{"--pretty="}, logPrettyOpts{custom: true, tformat: true}, true},
+		{[]string{"--pretty=format:"}, logPrettyOpts{custom: true}, true},
+		{[]string{"--pretty=medium"}, logPrettyOpts{}, true},
+		{[]string{"--oneline", "--pretty=oneline"}, logPrettyOpts{oneline: true, abbrev: true}, true},
+		{[]string{"--pretty=oneline", "--oneline"}, logPrettyOpts{oneline: true, abbrev: true}, true},
+		{[]string{"--format=%H", "--oneline"}, logPrettyOpts{oneline: true, abbrev: true}, true},
+		{[]string{"--oneline", "--format=%H"}, logPrettyOpts{custom: true, tmpl: "%H", tformat: true}, true},
+		{[]string{"--format=%H", "--", "--oneline"}, logPrettyOpts{custom: true, tmpl: "%H", tformat: true}, true},
+		{[]string{"--pretty=bogus"}, logPrettyOpts{}, false},
+	}
+	for _, c := range cases {
+		got, ok := env.logPretty(c.args)
+		if ok != c.ok || got != c.want {
+			t.Errorf("logPretty(%v) = %+v, %v; want %+v, %v", c.args, got, ok, c.want, c.ok)
+		}
+	}
+}
 
 func TestParseLogDate(t *testing.T) {
 	cases := map[string]struct {
@@ -13,7 +47,7 @@ func TestParseLogDate(t *testing.T) {
 		local bool
 		ok    bool
 	}{
-		"":               {"default", false, true},
+		"":               {"", false, false},
 		"default":        {"default", false, true},
 		"short":          {"short", false, true},
 		"iso":            {"iso", false, true},
@@ -155,7 +189,12 @@ func TestRenderLogFormat(t *testing.T) {
 		{"%n%%%x41", "\n%A"},
 		{"%q", "%q"},
 		{"%Cred%h%Creset", "0123456"},
+		{"%Cbogus", "%Cbogus"},
+		{"x%C", "x%C"},
+		{"%C(red", "%C(red"},
 		{"%G?", "N"},
+		{"%GT", "undefined"},
+		{"%gD%gd%gs", ""},
 		{"%m", ">"},
 	}
 	for _, c := range cases {
