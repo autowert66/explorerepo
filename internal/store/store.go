@@ -69,6 +69,7 @@ type Store struct {
 	pending  map[object.OID]memEntry
 	pendSize int64
 	marks    map[object.OID]uint32 // complete.log, loaded on first use
+	memRefs  map[string]*RefsEntry // ref listings of a memory-only store
 }
 
 // DefaultDir returns the cache directory honoring $EXPLOREREPO_CACHE.
@@ -683,9 +684,21 @@ type RefEntry struct {
 
 func (s *Store) refsPath(key string) string { return filepath.Join(s.dir, "refs", key+".json") }
 
+// maxMemRefs bounds the ref listings a memory-only store keeps.
+const maxMemRefs = 1024
+
+// LoadRefs returns the cached ref listing for key if it is younger than ttl.
+// It is safe for concurrent use. A memory-only store keeps listings in memory
+// for the life of the store.
 func (s *Store) LoadRefs(key string, ttl time.Duration) (*RefsEntry, bool) {
 	if s.dir == "" {
-		return nil, false
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e, ok := s.memRefs[key]
+		if !ok || time.Since(e.FetchedAt) > ttl {
+			return nil, false
+		}
+		return e, true
 	}
 	b, err := os.ReadFile(s.refsPath(key))
 	if err != nil {
@@ -698,19 +711,48 @@ func (s *Store) LoadRefs(key string, ttl time.Duration) (*RefsEntry, bool) {
 	return &e, true
 }
 
+// SaveRefs records a ref listing; e must not be modified afterwards. It is
+// safe for concurrent use, within and across processes: the file is replaced
+// atomically.
 func (s *Store) SaveRefs(key string, e *RefsEntry) error {
 	if s.dir == "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.memRefs == nil {
+			s.memRefs = map[string]*RefsEntry{}
+		}
+		if _, ok := s.memRefs[key]; !ok && len(s.memRefs) >= maxMemRefs {
+			stalest, at := "", time.Time{}
+			for k, old := range s.memRefs {
+				if stalest == "" || old.FetchedAt.Before(at) {
+					stalest, at = k, old.FetchedAt
+				}
+			}
+			delete(s.memRefs, stalest)
+		}
+		s.memRefs[key] = e
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.refsPath(key)), 0o755); err != nil {
+	dir := filepath.Dir(s.refsPath(key))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(e)
-	tmp := s.refsPath(key) + fmt.Sprintf(".tmp%d", os.Getpid())
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(dir, key+".tmp*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.refsPath(key))
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), s.refsPath(key))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 var ErrNotFound = errors.New("object not found")

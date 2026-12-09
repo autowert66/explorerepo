@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -224,6 +225,59 @@ func TestRefsTTL(t *testing.T) {
 	s.SaveRefs("k", &RefsEntry{FetchedAt: time.Now().Add(-time.Hour)})
 	if _, ok := s.LoadRefs("k", time.Minute); ok {
 		t.Error("stale entry should not load")
+	}
+}
+
+func TestMemoryStoreKeepsRefs(t *testing.T) {
+	s, _ := openT(t, "", 0)
+	if _, ok := s.LoadRefs("k", time.Minute); ok {
+		t.Fatal("empty store has no refs")
+	}
+	s.SaveRefs("k", &RefsEntry{FetchedAt: time.Now(), Refs: []RefEntry{{Name: "HEAD"}}})
+	if e, ok := s.LoadRefs("k", time.Minute); !ok || len(e.Refs) != 1 {
+		t.Error("fresh entry should load")
+	}
+	if _, ok := s.LoadRefs("k", -time.Second); ok {
+		t.Error("expired entry should not load")
+	}
+	for i := 0; i < 2*maxMemRefs; i++ {
+		s.SaveRefs(fmt.Sprint("key", i), &RefsEntry{FetchedAt: time.Now()})
+	}
+	if len(s.memRefs) > maxMemRefs {
+		t.Errorf("%d ref listings kept, want at most %d", len(s.memRefs), maxMemRefs)
+	}
+}
+
+// One store shared by many goroutines, as a server shares it between calls,
+// with writes, reads and ref updates under the race detector.
+func TestSharedStoreConcurrentUse(t *testing.T) {
+	for _, dir := range []string{"", t.TempDir()} {
+		mem := int64(1 << 10) // small enough to force disk reads
+		if dir == "" {
+			mem = 1 << 20 // a memory-only store can only serve what its LRU holds
+		}
+		s, _ := openT(t, dir, mem)
+		var wg sync.WaitGroup
+		for w := 0; w < 8; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 50; i++ {
+					oid, d := blob(w*1000+i, 300)
+					s.Put(oid, object.Blob, d)
+					if _, got, ok := s.Get(oid); !ok || !bytes.Equal(got, d) {
+						t.Errorf("dir %q: writer %d object %d lost", dir, w, i)
+						return
+					}
+					s.SaveRefs("shared", &RefsEntry{FetchedAt: time.Now()})
+					s.LoadRefs("shared", time.Minute)
+					if i%10 == 0 {
+						s.Flush()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 }
 

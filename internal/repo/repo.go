@@ -38,8 +38,9 @@ type Config struct {
 	Store     *store.Store
 	CacheKey  string
 	Display   string
-	MaxFetch  int64 // bytes of pack data per invocation (0 = 256 MiB)
-	Refresh   bool  // ignore cached refs
+	MaxFetch  int64         // bytes of pack data per invocation (0 = 256 MiB)
+	Refresh   bool          // ignore cached refs
+	RefsTTL   time.Duration // how long a cached ref listing is trusted (0 = RefsTTL)
 	Logf      func(format string, args ...any)
 }
 
@@ -179,7 +180,7 @@ func (r *Repo) ListRefs(ctx context.Context, prefixes []string) ([]protocol.Ref,
 
 func (r *Repo) defaultRefs(ctx context.Context, force bool) (map[string]protocol.Ref, bool, error) {
 	if !force && !r.cfg.Refresh {
-		if e, ok := r.store.LoadRefs(r.cfg.CacheKey, RefsTTL); ok {
+		if e, ok := r.store.LoadRefs(r.cfg.CacheKey, r.refsTTL()); ok {
 			return fromEntry(e), true, nil
 		}
 	}
@@ -199,6 +200,13 @@ func (r *Repo) defaultRefs(ctx context.Context, force bool) (map[string]protocol
 	}
 	r.store.SaveRefs(r.cfg.CacheKey, e)
 	return m, false, nil
+}
+
+func (r *Repo) refsTTL() time.Duration {
+	if r.cfg.RefsTTL > 0 {
+		return r.cfg.RefsTTL
+	}
+	return RefsTTL
 }
 
 func lookup(m map[string]protocol.Ref, rev string) (protocol.Ref, bool) {
