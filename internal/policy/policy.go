@@ -46,7 +46,7 @@ type Target struct {
 func New(hosts, repos []string) (*Policy, error) {
 	p := &Policy{}
 	for _, h := range hosts {
-		h = strings.ToLower(strings.TrimSpace(h))
+		h = strings.TrimSuffix(asciiLower(strings.TrimSpace(h)), ":443")
 		if h == "" {
 			continue
 		}
@@ -90,7 +90,7 @@ func parsePattern(s string) (pattern, error) {
 	pt := pattern{text: s}
 	rest := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://"), "/")
 	host, p, _ := strings.Cut(rest, "/")
-	pt.host = strings.ToLower(host)
+	pt.host = strings.TrimSuffix(asciiLower(host), ":443")
 	if !hostRe.MatchString(pt.host) {
 		return pt, fmt.Errorf("invalid repository pattern %q (want host/owner/repo or host/owner/*)", s)
 	}
@@ -139,9 +139,13 @@ func (p *Policy) Check(sp *repospec.Spec) (Target, error) {
 	case sp.ExplicitSSH || sp.User != "" && sp.User != "git":
 		return Target{}, fmt.Errorf("ssh repository specs are not available here; use owner/repo or an https URL")
 	}
-	host := strings.ToLower(sp.Host)
+	host := asciiLower(sp.Host)
 	if !hostRe.MatchString(host) {
 		return Target{}, fmt.Errorf("invalid host %q", sp.Host)
+	}
+	host, err := p.checkPort(host)
+	if err != nil {
+		return Target{}, err
 	}
 	rp := strings.TrimSuffix(strings.Trim(sp.Path, "/"), ".git")
 	if rp == "" || badPath(rp) {
@@ -155,6 +159,48 @@ func (p *Policy) Check(sp *repospec.Spec) (Target, error) {
 		return Target{}, fmt.Errorf("repository %s/%s is not allowed on this server", t.Host, t.Path)
 	}
 	return t, nil
+}
+
+// checkPort drops the default port and refuses any other unless the operator
+// named that exact host:port, in --allow-host or in a repository pattern: an
+// open choice of port would let a caller probe services on an allowed host.
+func (p *Policy) checkPort(host string) (string, error) {
+	name, port, ok := strings.Cut(host, ":")
+	if !ok {
+		return host, nil
+	}
+	if port == "443" {
+		return name, nil
+	}
+	named := p.hosts[host]
+	for _, pt := range p.repos {
+		named = named || pt.host == host
+	}
+	if !named {
+		return "", fmt.Errorf("explicit port %s is not allowed on this server (only 443, or a host:port the operator allows)", port)
+	}
+	return host, nil
+}
+
+// Key identifies the repository for caching: the normalized host and path.
+func (t Target) Key() string {
+	p := t.Path
+	if isGitHub(t.Host) {
+		p = asciiLower(p)
+	}
+	return t.Host + "/" + p
+}
+
+// asciiLower lower-cases ASCII letters only. Unicode folding would equate
+// distinct names (the Kelvin sign with k) and let one pass for another.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func (p *Policy) allowedRepo(t Target) bool {
@@ -173,7 +219,7 @@ func (p *Policy) allowedRepo(t Target) bool {
 // names are case-insensitive.
 func (pt pattern) matches(host, p string) bool {
 	if isGitHub(host) {
-		p, pt.path = strings.ToLower(p), strings.ToLower(pt.path)
+		p, pt.path = asciiLower(p), asciiLower(pt.path)
 	}
 	if !pt.prefix {
 		return p == pt.path

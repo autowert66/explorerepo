@@ -77,8 +77,11 @@ func newServer(t *testing.T, pol *policy.Policy, private bool, mod func(*Config)
 	return s
 }
 
-func openPolicy(t *testing.T) *policy.Policy {
-	p, err := policy.New(nil, nil)
+// openPolicy allows the host (with its port) that spec names, as an operator
+// must for any port but 443.
+func openPolicy(t *testing.T, spec string) *policy.Policy {
+	host, _, _ := strings.Cut(spec, "/")
+	p, err := policy.New([]string{host}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +90,7 @@ func openPolicy(t *testing.T) *policy.Policy {
 
 func TestExploreThroughMCPClient(t *testing.T) {
 	spec := gitHTTPServer(t, testutil.NewFixture(t).Bare)
-	srv := newServer(t, openPolicy(t), true, nil)
+	srv := newServer(t, openPolicy(t, spec), true, nil)
 
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
@@ -147,7 +150,7 @@ func TestExploreRefusals(t *testing.T) {
 	ctx := context.Background()
 
 	// A loopback host is refused at dial time unless the operator allows it.
-	public := newServer(t, openPolicy(t), false, nil)
+	public := newServer(t, openPolicy(t, spec), false, nil)
 	if res := public.Explore(ctx, Input{Repo: spec, Script: "ls"}); !res.IsError || !strings.Contains(res.Text, "non-public address") {
 		t.Errorf("loopback: %+v", res)
 	}
@@ -167,13 +170,13 @@ func TestExploreRefusals(t *testing.T) {
 func TestUnsupportedAuthRejected(t *testing.T) {
 	st, _ := store.Open("", 0)
 	defer st.Close()
-	if _, err := New(Config{Policy: openPolicy(t), Auth: config.Git, Client: http.DefaultClient, Store: st}); err == nil {
+	if _, err := New(Config{Policy: openPolicy(t, "x/y"), Auth: config.Git, Client: http.DefaultClient, Store: st}); err == nil {
 		t.Error("auth git accepted")
 	}
 }
 
 func TestBusyServerHonorsContext(t *testing.T) {
-	srv := newServer(t, openPolicy(t), false, func(c *Config) { c.MaxConcurrent = 1 })
+	srv := newServer(t, openPolicy(t, "x/y"), false, func(c *Config) { c.MaxConcurrent = 1 })
 	srv.sem <- struct{}{} // the only slot is taken
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -185,7 +188,7 @@ func TestBusyServerHonorsContext(t *testing.T) {
 
 func TestStatelessHTTP(t *testing.T) {
 	spec := gitHTTPServer(t, testutil.NewFixture(t).Bare)
-	h := Handler(newServer(t, openPolicy(t), true, nil).MCP("test"), "/mcp", 4096, true)
+	h := Handler(newServer(t, openPolicy(t, spec), true, nil).MCP("test"), "/mcp", 4096, true)
 	web := httptest.NewServer(h)
 	defer web.Close()
 

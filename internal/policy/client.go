@@ -61,8 +61,10 @@ func NewClient(allowPrivate bool) *http.Client {
 	return &http.Client{Transport: tr, CheckRedirect: SameHostRedirect}
 }
 
-// SameHostRedirect follows at most 10 redirects, each to https on the host the
-// request started at.
+// SameHostRedirect follows at most 10 redirects, each to https on the host and
+// at the repository path the request started at, so a renamed or transferred
+// repository cannot lead a call outside the operator's allowlist. A host may
+// add or drop the .git suffix.
 func SameHostRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -70,5 +72,10 @@ func SameHostRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 		return fmt.Errorf("refusing redirect to %s: redirects must stay on %s over https", req.URL.Redacted(), via[0].URL.Host)
 	}
+	if !strings.EqualFold(bareGit(req.URL.Path), bareGit(via[0].URL.Path)) {
+		return fmt.Errorf("refusing redirect to %s: the repository moved; use its new name", req.URL.Redacted())
+	}
 	return nil
 }
+
+func bareGit(p string) string { return strings.Replace(p, ".git/", "/", 1) }

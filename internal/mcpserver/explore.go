@@ -8,6 +8,8 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -212,7 +214,8 @@ func format(stdout, stderr string, status int) string {
 // anonymously and with a credential are never mixed.
 func (s *Server) transport(spec *repospec.Spec, t policy.Target) (transport.Transport, string) {
 	h := transport.HTTP{Host: t.Host, Path: "/" + t.Path + ".git", Client: s.cfg.Client}
-	key := spec.CacheKey()
+	sum := sha1.Sum([]byte(t.Key()))
+	key := hex.EncodeToString(sum[:8])
 	if s.cfg.Auth == config.None {
 		h.NoCredHint = "this server serves public repositories only"
 		return h, key

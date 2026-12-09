@@ -81,6 +81,41 @@ func TestAllowlists(t *testing.T) {
 	}
 }
 
+func TestPortsAndFolding(t *testing.T) {
+	byHost, _ := New([]string{"git.example.com:8443"}, nil)
+	byRepo, _ := New(nil, []string{"gitlab.example.org:9443/g/*"})
+	for _, c := range []struct {
+		p    *Policy
+		spec string
+		want bool
+	}{
+		{byHost, "https://git.example.com:8443/o/r", true},
+		{byHost, "https://git.example.com:8444/o/r", false},
+		{byHost, "https://git.example.com/o/r", false},
+		{byRepo, "https://gitlab.example.org:9443/g/r", true},
+		{byRepo, "https://gitlab.example.org:9444/g/r", false},
+	} {
+		if _, err := check(t, c.p, c.spec); (err == nil) != c.want {
+			t.Errorf("%q: allowed=%v want %v (%v)", c.spec, err == nil, c.want, err)
+		}
+	}
+	open, _ := New(nil, nil)
+	if got, err := check(t, open, "https://github.com:443/o/r"); err != nil || got.Host != "github.com" {
+		t.Errorf("443 = %+v, %v", got, err)
+	}
+	if _, err := check(t, open, "https://github.com:8080/o/r"); err == nil {
+		t.Error("explicit port 8080 allowed")
+	}
+	// The Kelvin sign lower-cases to ASCII k under Unicode folding.
+	pk, _ := New(nil, []string{"github.com/kelvin/*"})
+	if _, err := check(t, pk, "github.com/\u212Aelvin/x"); err == nil {
+		t.Error("Unicode lookalike matched an ASCII pattern")
+	}
+	if a, b := (Target{"github.com", "Octo/Repo"}).Key(), (Target{"github.com", "octo/repo"}).Key(); a != b {
+		t.Errorf("keys differ: %q %q", a, b)
+	}
+}
+
 func TestIsPublic(t *testing.T) {
 	for s, want := range map[string]bool{
 		"140.82.112.3": true, "2606:50c0:8000::154": true,
@@ -129,5 +164,23 @@ func TestRedirectsStayOnHost(t *testing.T) {
 	req, _ := http.NewRequestWithContext(context.Background(), "GET", srv.URL+"/away", nil)
 	if _, err := c.Do(req); err == nil || !strings.Contains(err.Error(), "redirects must stay") {
 		t.Errorf("cross-host redirect: %v", err)
+	}
+	moved := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/o/old.git/info/refs":
+			http.Redirect(w, r, "/o/new.git/info/refs", http.StatusMovedPermanently)
+		case "/o/r/info/refs":
+			http.Redirect(w, r, "/o/r.git/info/refs", http.StatusMovedPermanently)
+		}
+	}))
+	defer moved.Close()
+	for path, wantErr := range map[string]bool{"/o/old.git/info/refs": true, "/o/r/info/refs": false} {
+		resp, err := c.Get(moved.URL + path)
+		if (err != nil) != wantErr || (err != nil && !strings.Contains(err.Error(), "moved")) {
+			t.Errorf("%s: %v", path, err)
+		}
+		if err == nil {
+			resp.Body.Close()
+		}
 	}
 }
