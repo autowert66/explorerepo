@@ -62,7 +62,8 @@ func NewClient(allowPrivate bool) *http.Client {
 }
 
 // SameHostRedirect follows at most 10 redirects, each to https on the host and
-// at the repository path the request started at, so a renamed or transferred
+// at the repository path the request started at (compared exactly, except on
+// GitHub where names are case-insensitive), so a renamed or transferred
 // repository cannot lead a call outside the operator's allowlist. A host may
 // add or drop the .git suffix.
 func SameHostRedirect(req *http.Request, via []*http.Request) error {
@@ -72,10 +73,24 @@ func SameHostRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 		return fmt.Errorf("refusing redirect to %s: redirects must stay on %s over https", req.URL.Redacted(), via[0].URL.Host)
 	}
-	if !strings.EqualFold(bareGit(req.URL.Path), bareGit(via[0].URL.Path)) {
+	a, b := bareGit(req.URL.Path), bareGit(via[0].URL.Path)
+	if isGitHub(strings.ToLower(via[0].URL.Host)) {
+		a, b = asciiLower(a), asciiLower(b)
+	}
+	if a != b {
 		return fmt.Errorf("refusing redirect to %s: the repository moved; use its new name", req.URL.Redacted())
 	}
 	return nil
 }
 
-func bareGit(p string) string { return strings.Replace(p, ".git/", "/", 1) }
+// bareGit drops the smart-HTTP endpoint from a request path and then a
+// trailing .git suffix from the repository path that remains.
+func bareGit(p string) string {
+	for _, ep := range []string{"/info/refs", "/git-upload-pack"} {
+		if q, ok := strings.CutSuffix(p, ep); ok {
+			p = q
+			break
+		}
+	}
+	return strings.TrimSuffix(p, ".git")
+}
