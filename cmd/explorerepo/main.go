@@ -371,6 +371,7 @@ more:    explorerepo help          shell commands and their flags
          explorerepo help flags    the command-line options
          explorerepo help repos    supported hosts, URL forms, private repos
          explorerepo help agents   the line to add to AGENTS.md / CLAUDE.md
+         explorerepo mcp           serve the shell as an MCP server (stdio, or --http ADDR); 'help mcp'
          explorerepo help about    version, source, cache, exit codes
          explorerepo cache         cache size; 'cache gc' trims it, 'cache clear' empties it
 `

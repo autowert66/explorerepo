@@ -29,6 +29,9 @@ To read or search the source of any remote git repo (a library, a dependency, a 
 
 `explorerepo help agents` prints the same line, so `explorerepo help agents >> ~/.claude/CLAUDE.md` works too.
 
+That is the route for agents that have a shell. Chat apps and agents without one can use the same
+shell as an [MCP server](#mcp-server): `explorerepo mcp`.
+
 A benchmark with opencode and DeepSeek V4.1 Flash covers 15 questions about real repositories, from
 ripgrep to the Linux kernel, Android, Chromium and Kubernetes, three runs each in a fresh container.
 With explorerepo installed, agents made **52–57% fewer tool calls**, used **53–63% fewer uncached
@@ -113,7 +116,8 @@ file has been read once.
 explorerepo --repo SPEC [--rev REV] [options] -c 'SCRIPT'
 explorerepo --repo SPEC [--rev REV] [options] CMD [ARGS...]     # single builtin, no shell parsing
 explorerepo --repo SPEC [--rev REV] [options] < script.sh
-explorerepo help [CMD | flags | repos | agents | about]
+explorerepo mcp [--http ADDR] [options]                         # MCP server, see below
+explorerepo help [CMD | flags | repos | agents | about | mcp]
 explorerepo --help [TOPIC]                                     # same as `help`, brief without a topic
 explorerepo --version
 
@@ -206,6 +210,86 @@ with a notice on stderr; truncation is not an error.
 directory to `DEST` (default `./<basename of PATH>`), refusing to overwrite without `-f` and refusing
 `.git` entries and symlink escapes. Use it when you want real tools (`rg`, `cargo`, ...) on a
 subtree.
+
+## MCP server
+
+The command line suits coding agents, which have a shell and can run `explorerepo` directly. MCP
+suits chat apps and agents without one: `explorerepo mcp` serves the same read-only shell as a
+single [Model Context Protocol](https://modelcontextprotocol.io) tool, in the same binary, with no
+other dependency (it never runs `ssh` or `git`).
+
+The tool is called `explore` and takes `repo` (the same `SPEC` forms as `--repo`, for HTTPS hosts),
+`script` (a shell script, like `-c`) and optionally `rev`. Its description lists the commands and how
+to batch them, so a model needs no other instructions. The result is the script's stdout, then its
+stderr under a `--- stderr ---` line, then `[exit N]` when the status is not 0; a repository that
+cannot be opened (bad spec, refused by policy, not found) is reported as a tool error. `pull` is
+disabled, so a call never writes to the server's disk.
+
+**stdio**, for Claude Desktop, Claude Code and other clients that start the server themselves:
+
+```json
+{
+  "mcpServers": {
+    "explorerepo": { "command": "explorerepo", "args": ["mcp"] }
+  }
+}
+```
+
+`claude mcp add explorerepo -- explorerepo mcp` registers it with Claude Code.
+
+**Streamable HTTP**, for hosted use:
+
+```sh
+explorerepo mcp --http 127.0.0.1:8080          # POST /mcp, GET /healthz
+```
+
+The endpoint (`--path`, default `/mcp`) is stateless: it sets no `Mcp-Session-Id`, and each POST is
+self-contained, so any number of instances can sit behind a load balancer. There is no
+authentication or OAuth; run it behind a gateway that provides it. A reverse proxy on the same host
+that forwards its public `Host` header to a loopback listener needs
+`--disable-localhost-protection`. SIGINT and SIGTERM stop accepting requests and let running calls
+finish (up to 30 s).
+
+### Policy
+
+The operator sets the policy with flags (or the `EXPLOREREPO_MCP_*` variables in `explorerepo help mcp`);
+a caller cannot change it. The CLI's `--transport`, `EXPLOREREPO_AUTH` and config file are not used.
+
+- Transport is always HTTPS. Local paths, `file://`, ssh specs and plain http are refused.
+- Hosts that resolve to loopback, private, link-local, carrier-grade NAT or other non-public
+  addresses are refused when the connection is made, so a DNS name cannot reach them either.
+  `--allow-private-network` lifts this, for a server inside a network you trust. Proxy environment
+  variables are ignored, and redirects must stay on the same host over https.
+- `--allow-host HOST` and `--allow-repo PATTERN` (repeatable, or comma-separated) restrict what can
+  be opened. Patterns match the host and path without `.git`: `github.com/owner/repo`,
+  `github.com/owner/*` or `gitlab.com/group/sub/*` (a trailing `/*` matches everything below).
+  Hosts compare case-insensitively; paths compare exactly, except on GitHub. With neither flag, any
+  public host is allowed. If both are set, a repository must pass both.
+- `--auth none` (default) is anonymous: public repositories only. `--auth auto` sends the server's own
+  token (`EXPLOREREPO_TOKEN`, `GH_TOKEN`/`GITHUB_TOKEN`, `GITLAB_TOKEN`, or `~/.netrc`; see above) to
+  the host a call names, so it requires `--allow-host` or `--allow-repo`. The git credential helper
+  is never used. Credentialed and anonymous caches are kept apart, under `mcp-none` and `mcp-auto` in
+  the cache directory.
+
+```sh
+# public repositories on any public host
+explorerepo mcp --http :8080
+# GitHub and GitLab only
+explorerepo mcp --http :8080 --allow-host github.com,gitlab.com
+# one repository, or one organization
+explorerepo mcp --allow-repo github.com/octocat/Hello-World
+explorerepo mcp --allow-repo 'github.com/acme/*' --auth auto     # private repositories via GITHUB_TOKEN
+```
+
+### Resources
+
+All calls share one HTTP client with keep-alive connections and one object store.
+`--cache-dir DIR` (default: the cache directory plus `/mcp-AUTH`; bounded by `EXPLOREREPO_CACHE_MAX`) or
+`--no-cache` for memory only. Resolved refs are reused for `--refs-ttl` (30s), so a run of calls
+does not list them each time. At most `--max-concurrent` (8) calls run at once and the rest wait; each call
+has `--timeout` (60s, queue time included), `--max-output` (200K), `--max-fetch` (256M) and
+`--max-files` (20000) limits, as on the command line. `--max-request` (1M) bounds a request body.
+A panic in one call becomes a tool error and does not stop the server.
 
 ## Cache and cleanup
 

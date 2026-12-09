@@ -71,6 +71,8 @@ func Help(args []string) (string, bool) {
 		return AgentsLine + "\n", true
 	case "about":
 		return helpAbout(), true
+	case "mcp":
+		return helpMCP, true
 	}
 	if h, ok := helpDetail[name]; ok {
 		return h, true
@@ -78,7 +80,7 @@ func Help(args []string) (string, bool) {
 	if e, ok := Lookup(name); ok {
 		return fmt.Sprintf("%s: %s\nSee 'help' for the supported flags.\n", e.Name, e.Summary), true
 	}
-	return fmt.Sprintf("help: no such command or topic %q (topics: repos, flags, agents, about; run 'help' for the commands)\n", name), false
+	return fmt.Sprintf("help: no such command or topic %q (topics: repos, flags, agents, about, mcp; run 'help' for the commands)\n", name), false
 }
 
 const helpRepos = `--repo SPEC forms
@@ -122,6 +124,31 @@ Config file  (EXPLOREREPO_CONFIG, else explorerepo/config in the user config dir
   A branch, tag (annotated tags are peeled), refs/... name, or full 40-hex commit OID; the
   default is the remote HEAD. A tag wins over a branch with the same name, like git.
   Abbreviated OIDs are rejected. 'refs' lists what exists.
+`
+
+const helpMCP = `explorerepo mcp: the read-only shell as a Model Context Protocol server, for chat apps and agents without a shell.
+
+  explorerepo mcp                       stdio; the MCP client starts it (add it as a server with command 'explorerepo', args ['mcp'])
+  explorerepo mcp --http ADDR           Streamable HTTP at --path (default /mcp), stateless, plus GET /healthz.
+                                        No authentication: put it behind a gateway that provides it.
+
+One tool, 'explore': repo (same specs as --repo, HTTPS hosts only), script (a shell script, as -c), optional rev.
+It returns stdout, then stderr under '--- stderr ---', then '[exit N]' when nonzero. pull is disabled.
+
+Policy, set by the operator and not changeable by callers
+  Transport is always HTTPS; local paths, file://, ssh and http are refused. Hosts resolving to loopback, private,
+  link-local or other non-public addresses are refused at connect time (--allow-private-network lifts this).
+  --allow-host HOST        only these hosts (repeatable or comma-separated)
+  --allow-repo PATTERN     only these repositories: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
+  --auth none|auto         none (default): public repositories only. auto: send EXPLOREREPO_TOKEN, GH_TOKEN/
+                           GITHUB_TOKEN, GITLAB_TOKEN or netrc credentials to the host a call names, so it
+                           needs --allow-host or --allow-repo. The git credential helper is never used.
+Resources
+  --cache-dir DIR | --no-cache   default: the cache directory plus /mcp-AUTH
+  --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)  --max-output BYTES (200K)
+  --max-fetch BYTES (256M)  --max-files N (20000)  --max-request BYTES (1M)
+  --disable-localhost-protection   accept any Host header on a loopback listener (reverse proxy)
+Env  EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  EXPLOREREPO_MCP_HTTP
 `
 
 const helpFlags = `Options come before the command or -c script.
