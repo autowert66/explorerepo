@@ -141,6 +141,17 @@ func TestExploreThroughMCPClient(t *testing.T) {
 	if text, isErr := call(map[string]any{"repo": spec, "script": "pull a/a.txt /tmp/x"}); isErr || !strings.Contains(text, "disabled") {
 		t.Errorf("pull = %q (error %v)", text, isErr)
 	}
+	for _, script := range []string{"help", "help repos", "help pull"} {
+		text, isErr := call(map[string]any{"repo": spec, "script": script})
+		if isErr {
+			t.Errorf("%s: error %q", script, text)
+		}
+		for _, banned := range []string{"pull [-f]", "ssh", "file://", "--auth", "AGENTS"} {
+			if strings.Contains(text, banned) {
+				t.Errorf("%q advertises %q", script, banned)
+			}
+		}
+	}
 	if text, isErr := call(map[string]any{"repo": spec, "rev": "no-such-branch", "script": "ls"}); !isErr || !strings.Contains(text, "unknown revision") {
 		t.Errorf("bad rev = %q (error %v)", text, isErr)
 	}

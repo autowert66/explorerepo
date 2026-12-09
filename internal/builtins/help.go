@@ -83,6 +83,66 @@ func Help(args []string) (string, bool) {
 	return fmt.Sprintf("help: no such command or topic %q (topics: repos, flags, agents, about, mcp; run 'help' for the commands)\n", name), false
 }
 
+// HelpFor is Help for a session configured by cfg. A hosted session gets the
+// manual without pull and a repository reference limited to HTTPS.
+func HelpFor(cfg *Config, args []string) (string, bool) {
+	if cfg == nil || !cfg.Hosted {
+		return Help(args)
+	}
+	if len(args) == 0 {
+		return helpIntro + CommandReference + helpHostedOutro, true
+	}
+	name := args[0]
+	if len(args) > 1 {
+		return fmt.Sprintf("help: unexpected argument %q after %q\n", args[1], name), false
+	}
+	switch name {
+	case "repos":
+		return helpHostedRepos, true
+	case "pull":
+		return "pull is not available in this session: it writes to the host's disk.\n", true
+	case "flags", "agents", "about", "mcp":
+		return fmt.Sprintf("help: no such command or topic %q (topics: repos; run 'help' for the commands)\n", name), false
+	}
+	if h, ok := helpDetail[name]; ok {
+		return h, true
+	}
+	if e, ok := Lookup(name); ok {
+		return fmt.Sprintf("%s: %s\nSee 'help' for the supported flags.\n", e.Name, e.Summary), true
+	}
+	return fmt.Sprintf("help: no such command or topic %q (topics: repos; run 'help' for the commands)\n", name), false
+}
+
+const helpHostedOutro = `Notes     Symlinks pointing outside the repo error out; cd resolves symlinks, so pwd and '..' use
+          the target path; submodules are empty dirs ('not fetched'); LFS files show as pointer
+          text. 'ls -l' sizes are '?' when not yet downloaded.
+More      help CMD (one command's flags)   help repos (repository forms)
+
+Examples
+  ls -la; cat README.md | head -20
+  find . -name '*.go' -not -path './vendor/*' | xargs grep -ln 'TODO'
+  grep -rn 'func main' --include='*.go' cmd | head
+  cd src && ls | wc -l
+`
+
+const helpHostedRepos = `Repository forms (the repo argument)
+  owner/repo                     GitHub (github.com)
+  HOST/PATH                      e.g. github.com/o/r, gitlab.com/group/sub/repo, codeberg.org/o/r
+  https://HOST/PATH              any HTTPS host the server allows
+  gist:ID                        GitHub gist; also gist.github.com/ID or the gist's web URL
+  A trailing .git is optional. Only HTTPS repositories on hosts the server allows are available.
+
+Hosts
+  Works: GitHub and gists, GitLab, Bitbucket, Codeberg/Forgejo/Gitea, googlesource.com, and any
+  server speaking Git protocol v2 with filtered fetch. Refused (no filtered fetch): git.sr.ht,
+  git.kernel.org, savannah.
+
+The rev argument
+  A branch, tag (annotated tags are peeled), refs/... name, or full 40-hex commit id; the default is
+  the remote HEAD. A tag wins over a branch with the same name, like git. Abbreviated ids are
+  rejected. 'refs' lists what exists.
+`
+
 const helpRepos = `--repo SPEC forms
   owner/repo                     GitHub (github.com)
   HOST/PATH                      e.g. github.com/o/r, gitlab.com/group/sub/repo, codeberg.org/o/r

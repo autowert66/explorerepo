@@ -17,7 +17,7 @@ func init() {
 	register("log", "commit history of the current revision (no path filtering)", logCmd)
 	register("git", "tiny git shim: log, show REV:PATH, ls-tree, rev-parse", gitCmd)
 	register("help", "show this manual", func(ctx context.Context, env *Env, args []string) int {
-		text, ok := Help(args)
+		text, ok := HelpFor(env.Cfg, args)
 		env.Stdout.WriteString(HelpStyled(env.Color, args, text, ok))
 		if !ok {
 			return ExitUsage

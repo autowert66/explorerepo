@@ -20,8 +20,11 @@ import (
 type Config struct {
 	MaxFiles int    // max files examined by one recursive content scan
 	RepoName string // default destination name for pull
-	NoPull   bool   // pull is refused: the host's disk must not be written
-	Rev      string
+	// Hosted marks a session run for a remote caller: pull is refused, since
+	// the host's disk must not be written, and help describes only what such a
+	// session offers (HTTPS repositories, no pull, no ssh, no local paths).
+	Hosted bool
+	Rev    string
 }
 
 // Env is what a command sees.

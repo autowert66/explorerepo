@@ -133,7 +133,7 @@ func (r *runner) exec(ctx context.Context, dir string, args []string, stdin io.R
 	if len(args) == 2 && (args[1] == "--version" || args[1] == "--help") {
 		if e, ok := builtins.Lookup(args[0]); ok {
 			if args[1] == "--help" {
-				text, _ := builtins.Help([]string{e.Name})
+				text, _ := builtins.HelpFor(r.opt.Cfg, []string{e.Name})
 				io.WriteString(stdout, r.color(stdout).Help(text))
 			} else {
 				fmt.Fprintf(stdout, "%s (explorerepo builtin)\n", e.Name)
@@ -375,7 +375,7 @@ func (r *runner) slashGlobs(ctx context.Context, args []string) {
 func (r *runner) call(ctx context.Context, args []string) ([]string, error) {
 	r.slashGlobs(ctx, args)
 	if args[0] == "help" {
-		text, ok := builtins.Help(args[1:])
+		text, ok := builtins.HelpFor(r.opt.Cfg, args[1:])
 		w := interp.HandlerCtx(ctx).Stdout
 		io.WriteString(w, builtins.HelpStyled(r.color(w), args[1:], text, ok))
 		if !ok {

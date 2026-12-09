@@ -211,7 +211,7 @@ func windowsAbsPath(t string) bool {
 }
 
 func pullCmd(ctx context.Context, env *Env, args []string) int {
-	if env.Cfg.NoPull {
+	if env.Cfg.Hosted {
 		env.Errf("pull", "disabled: this session may not write to the host's disk")
 		return ExitFail
 	}

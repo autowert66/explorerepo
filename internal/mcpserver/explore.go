@@ -179,7 +179,7 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	name := target.Path[strings.LastIndex(target.Path, "/")+1:]
 	out := shell.Run(ctx, shell.Options{
 		Repo: r, FS: fsys, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: stderr, MaxOutput: s.cfg.MaxOutput,
-		Cfg: &builtins.Config{MaxFiles: s.cfg.MaxFiles, RepoName: name, Rev: in.Rev, NoPull: true},
+		Cfg: &builtins.Config{MaxFiles: s.cfg.MaxFiles, RepoName: name, Rev: in.Rev, Hosted: true},
 	}, in.Script)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && out.Status == 0 && !out.Truncated {
 		fmt.Fprintln(stderr, "explorerepo: timed out")
