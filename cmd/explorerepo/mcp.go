@@ -106,12 +106,15 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	dir := *cacheDir
-	if !*noCache && dir == "" {
-		base, err := store.DefaultDir()
-		if err != nil {
-			return fail("cache dir: %v", err)
+	if !*noCache {
+		if dir == "" {
+			base, err := store.DefaultDir()
+			if err != nil {
+				return fail("cache dir: %v", err)
+			}
+			dir = base
 		}
-		dir = filepath.Join(base, "mcp-"+auth) // credentialed and public caches never mix
+		dir = filepath.Join(dir, "mcp-"+auth) // credentialed and public caches never mix
 	}
 	max, err := store.DefaultMax()
 	if err != nil {
@@ -213,7 +216,7 @@ policy (set by the operator; callers cannot change it; HTTPS only, public hosts 
   --allow-repo PATTERN        only these repositories: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
   --allow-private-network     also reach loopback, private and link-local addresses (off by default)
 resources:
-  --cache-dir DIR | --no-cache   default: the cache directory plus /mcp-AUTH
+  --cache-dir DIR | --no-cache   the cache lives in DIR/mcp-AUTH (default DIR: the cache directory)
   --max-memory BYTES (2G)   heap limit for the whole server; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)
   --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)
