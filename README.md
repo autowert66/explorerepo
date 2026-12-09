@@ -8,14 +8,14 @@
 </p>
 
 explorerepo lets an AI agent read or search a remote git repository without cloning it and without
-the GitHub API. It speaks **Git protocol v2** over SSH or anonymous HTTPS and uses **filtered fetch**
+the GitHub API. It speaks **Git protocol v2** over HTTPS or SSH and uses **filtered fetch**
 (`tree:0`, `blob:none`), the same server-side filtering as `git clone --filter`, so the server sends
 only the commit, trees and blobs a command touches. Requests go to the repository's own
 `git-upload-pack`, which GitHub and gists, GitLab, Bitbucket, Codeberg and googlesource.com serve.
 
 Install one Go binary and add a line to your global `AGENTS.md` or `CLAUDE.md`, and an agent that
 needs a single file stops cloning the whole repo. It runs `ls`, `cat`, `head`, `tail`, `sed`,
-`grep`, `rg`, `find` and more against the remote tree, over SSH or plain HTTPS.
+`grep`, `rg`, `find` and more against the remote tree, over HTTPS or SSH.
 
 ```sh
 go install github.com/autowert66/explorerepo/cmd/explorerepo@latest
@@ -77,8 +77,8 @@ explorerepo returns only what the script asks for, from any repository you can r
 
 - To install: Go 1.21 or newer. If your toolchain is older than the version in `go.mod`, `go install`
   downloads it automatically.
-- To reach a remote host: the system `ssh` with a key that can reach the host, or nothing at all
-  for a public repository; explorerepo falls back to anonymous HTTPS when ssh is unavailable.
+- To reach a remote host: nothing at all for a public repository (HTTPS), a token or netrc entry for
+  a private one over HTTPS, or the system `ssh` with a key that can reach the host.
 - For local repositories and the test suite: `git`.
 
 The protocol probes recorded in `docs/PROBES.md` were run against GitHub and local git 2.56.0.
@@ -117,10 +117,13 @@ explorerepo help [CMD | flags | repos | agents | about]
 explorerepo --help [TOPIC]                                     # same as `help`, brief without a topic
 explorerepo --version
 
-options: --rev (alias --hash)  --refresh  --no-cache  --no-mux  --https  --no-https  --check
+options: --rev (alias --hash)  --refresh  --no-cache  --no-mux  --check
+         --transport auto|https|ssh (auto)  --auth auto|none|git (auto)  (--https, --no-https: aliases)
          --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)  --timeout DUR (60s)
          --color auto|always|never (auto)
-env:     EXPLOREREPO_REPO (default --repo)  EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX (1G)  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET  NO_COLOR
+env:     EXPLOREREPO_REPO (default --repo)  EXPLOREREPO_TRANSPORT  EXPLOREREPO_AUTH  EXPLOREREPO_CONFIG
+         EXPLOREREPO_TOKEN  GH_TOKEN  GITHUB_TOKEN  GITLAB_TOKEN  NETRC
+         EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX (1G)  EXPLOREREPO_DEBUG=1  NO_COLOR
 ```
 
 At a terminal, output is colored; pipes, redirects and known agent harnesses get plain text.
@@ -134,12 +137,12 @@ URL), `https://host/owner/repo`, `git@host:path.git`, `ssh://user@host[:port]/pa
 Tested hosts: GitHub and gists, GitLab, Bitbucket, Codeberg/Forgejo/Gitea, and googlesource.com; any
 server speaking Git protocol v2 with filtered fetch works. Servers without filter support (git.sr.ht,
 git.kernel.org, savannah) are refused with an error. `explorerepo help repos` prints all of this.
-To test another host, run `explorerepo --repo SPEC --check`: it tries ssh and HTTPS separately,
-without the cache or the fallback, and reports each step (connect with protocol v2 and filter
+To test another host, run `explorerepo --repo SPEC --check`: it tries each transport separately,
+in the order a run would, without the object cache or the fallback, and reports each step (connect with protocol v2 and filter
 support, refs, commit, one tree, a subtree in one request, a blob) and a verdict.
 
-It exits 0 when at least one transport works and 128 otherwise. `--https` or `--no-https` limits it
-to one transport.
+It exits 0 when at least one transport works and 128 otherwise. `--transport` and `--auth` limit it
+the same way they limit a run.
 `--rev` accepts a branch, tag (annotated tags are peeled), a `refs/...` name, or a full 40-hex
 OID; a tag wins over a branch with the same name, as in git. Abbreviated OIDs are rejected. The
 byte flags accept `K`, `M`, and `G` suffixes.
@@ -147,21 +150,50 @@ byte flags accept `K`, `M`, and `G` suffixes.
 Gists are ordinary git repositories, so everything below works on them unchanged. They live on the
 separate host `gist.github.com`, so a `Host github.com` block in `~/.ssh/config` (keys, identity
 files) does not apply. Add a matching `Host gist.github.com` stanza if you rely on one. A public gist
-is also readable over the anonymous HTTPS fallback; a secret gist needs an SSH key (or a token) that
-has access.
+is readable anonymously over HTTPS; a secret gist needs a token or an SSH key that has access.
 
-There is no config file. `--repo` (or `EXPLOREREPO_REPO`) is the only required setting; everything
-else has the default shown above.
+`--repo` (or `EXPLOREREPO_REPO`) is the only required setting; everything else has a default.
 
-### Transports
+### Transports and authentication
 
-SSH is tried first. If a session cannot be established (no key, port 22 blocked, `ssh` not
-installed), explorerepo retries the same host over anonymous HTTPS (Git smart HTTP v2, still no
-GitHub API). The object cache is shared between the two, so nothing is re-fetched once a key is set
-up. Anonymous HTTPS reads **public** repositories only; private ones need ssh. When the fallback is
-used, a hint is printed to stderr at most once per day (recorded in the cache dir); suppress it with
-`EXPLOREREPO_QUIET`, or skip the fallback entirely with `--no-https`. `--https` forces HTTPS.
-`--no-cache` also suppresses the note, since there is nowhere to record the timestamp.
+`--transport auto|https|ssh` (env `EXPLOREREPO_TRANSPORT`, config key `transport`) picks how to reach
+the host. `auto`, the default, tries HTTPS (Git smart HTTP v2, no host API) first and falls back to
+ssh if HTTPS fails; a spec written as `git@host:path` or `ssh://...` tries ssh first and falls back to
+HTTPS. `https` and `ssh` use only that transport. The object cache is shared between them.
+`--https` and `--no-https` are aliases for `--transport https` and `--transport ssh`.
+
+`--auth auto|none|git` (env `EXPLOREREPO_AUTH`, config key `auth`) controls credentials over HTTPS; ssh
+always uses your own ssh setup.
+
+- `auto` (default) sends a credential when one is found, without prompting or starting a process:
+  `EXPLOREREPO_TOKEN` (any host); `GH_TOKEN`, then `GITHUB_TOKEN` (github.com and gist.github.com);
+  `GITLAB_TOKEN` (gitlab.com); otherwise the host's entry (or the default entry) in `~/.netrc`
+  (`$NETRC` overrides the path; `_netrc` on Windows). Tokens are sent as HTTP Basic auth (user
+  `x-access-token` for GitHub, `oauth2` for GitLab, the `login` for netrc), only over https and only to
+  the repository's host: a redirect to another host does not carry them. With no credential the
+  request is anonymous.
+- `none` never sends a credential and never uses ssh, so only public repositories are readable. Use
+  it to hand explorerepo to an agent that must not act with your credentials.
+  `--transport ssh --auth none` is a setup error. Refs cached by a credentialed run are never served
+  to an `--auth none` run.
+- `git` is `auto`, and when no credential is found and the anonymous request is refused, asks
+  `git credential fill` once (terminal prompts disabled, 15 s limit) and uses its answer. It is opt-in
+  because a credential helper may show a keychain or GUI prompt.
+
+Tokens are never printed; an error for a private or missing repository says where the credential
+came from (for example `GITHUB_TOKEN`) or that none was found.
+
+Settings resolve as flag, then environment, then config file, then default. The config file is
+`explorerepo/config` under `os.UserConfigDir()` (`~/Library/Application Support` on macOS,
+`~/.config` on Linux), or the path in `EXPLOREREPO_CONFIG`; a missing file is fine:
+
+```
+# ~/.config/explorerepo/config
+transport = auto
+auth = none
+```
+
+An unknown key or value is a setup error naming the file and line.
 
 The exit status is the script's. Setup errors (auth, repository not found, bad revision) print
 `explorerepo: ...` and exit 128. A missing `--repo` exits 2 (usage error). An unknown command exits
@@ -200,8 +232,8 @@ scripts/probe.sh ssh octocat/Hello-World.git
 
 ## Out of scope
 
-SHA-256 repositories; protocol v0 servers; authenticated HTTP (the anonymous HTTPS fallback reads
-public repositories only); Git LFS content (pointer files are shown as-is); `refs/replace/*`
+SHA-256 repositories; protocol v0 servers; OAuth or device-flow login (credentials come from
+tokens, netrc or a git credential helper); Git LFS content (pointer files are shown as-is); `refs/replace/*`
 replacements (git applies them locally, but the server sends the real objects); path-limited `log`;
 a background daemon; FUSE/NFS mounts; writing or pushing anything; process substitution, background
 jobs, and real program execution inside the shell.

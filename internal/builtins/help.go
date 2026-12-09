@@ -91,11 +91,28 @@ Hosts
   Refused (no filtered fetch): git.sr.ht, git.kernel.org, savannah. Protocol v0-only servers fail.
   To test your own host: explorerepo --repo SPEC --check (each transport, step by step).
 
-Access
-  ssh is tried first (your ~/.ssh/config, keys and agent). If it cannot connect, anonymous HTTPS
-  is used: public repositories only, and a note is printed once a day. Private repositories need
-  ssh. --https forces HTTPS, --no-https disables the fallback. Gists use host gist.github.com, so
-  a 'Host github.com' block in ~/.ssh/config does not apply to them.
+Transport  (--transport auto|https|ssh, env EXPLOREREPO_TRANSPORT, config key transport)
+  auto (default) tries HTTPS first and falls back to ssh; a spec written as git@HOST:PATH or
+  ssh://... tries ssh first and falls back to HTTPS. https and ssh use only that one. ssh uses your
+  ~/.ssh/config, keys and agent. --https and --no-https are aliases for --transport https / ssh.
+  Gists use host gist.github.com, so a 'Host github.com' block in ~/.ssh/config does not apply.
+
+Auth  (--auth auto|none|git, env EXPLOREREPO_AUTH, config key auth; HTTPS only)
+  auto (default) sends a credential when one is found, without prompting and without running
+  anything: EXPLOREREPO_TOKEN (any host); GH_TOKEN then GITHUB_TOKEN (github.com, gist.github.com);
+  GITLAB_TOKEN (gitlab.com); else the host's entry in ~/.netrc ($NETRC overrides; _netrc on
+  Windows). Tokens go as HTTP Basic auth, only over https and only to the repository's host;
+  redirects to another host do not carry them. With none found the request is anonymous.
+  none never sends a credential and never uses ssh (public repositories only; safe to hand to an
+  agent). --transport ssh with --auth none is an error.
+  git is auto, plus: if nothing is found and the anonymous request is refused, ask
+  'git credential fill' once (no terminal prompts, 15s limit). Opt-in because a helper may show a
+  keychain or GUI prompt.
+  Tokens are never printed; errors name where a credential came from.
+
+Config file  (EXPLOREREPO_CONFIG, else explorerepo/config in the user config directory)
+  Lines of 'key = value' (keys: transport, auth); '#' starts a comment. Precedence: flag, then
+  environment, then file, then default. A missing file is fine.
 
 --rev REV
   A branch, tag (annotated tags are peeled), refs/... name, or full 40-hex commit OID; the
@@ -109,15 +126,19 @@ const helpFlags = `Options come before the command or -c script.
   -c 'SCRIPT'       run SCRIPT as a shell script; otherwise the first non-flag argument is a
                     single command with no shell parsing.
   --refresh         ignore cached refs (refs are cached for 10 minutes).
-  --no-cache        keep nothing on disk; refs are not cached and the HTTPS note is suppressed.
+  --no-cache        keep nothing on disk; refs are not cached.
   --no-mux          disable the ssh ControlMaster reuse (one connection per invocation).
-  --https           force anonymous HTTPS instead of ssh (public repositories only).
-  --no-https        never fall back to HTTPS when ssh fails.
+  --transport T     auto (default), https or ssh; see 'help repos'. Env EXPLOREREPO_TRANSPORT.
+  --auth A          auto (default), none or git: how HTTPS gets credentials; none is public
+                    repositories only. Env EXPLOREREPO_AUTH.
+  --https           alias for --transport https.
+  --no-https        alias for --transport ssh.
   --max-output B    cap stdout per command, with K/M/G suffixes (default 200K).
   --max-fetch B     cap the bytes fetched into one pack (default 256M).
   --max-files N     cap the files a recursive content scan may fetch (default 20000).
   --timeout D       overall wall-clock limit (default 60s); on expiry, exit 124.
-  --check           test ssh and HTTPS against SPEC step by step, then exit 0 or 128.
+  --check           test each transport (in the order a run uses them) against SPEC step by
+                    step, then exit 0 or 128.
   --color WHEN      color output for a terminal: auto (default), always, never. At a terminal it
                     styles the help, --check, ls/tree names, rg/grep matches and the log hash.
                     auto is off for pipes, agents, NO_COLOR and TERM=dumb; FORCE_COLOR forces it.
@@ -134,7 +155,7 @@ func helpAbout() string {
 	}
 	return Version() + `
 explorerepo lets an agent read or search a remote git repository without cloning it and without
-a host API. It speaks Git protocol v2 over ssh or anonymous HTTPS, fetches one commit with no
+a host API. It speaks Git protocol v2 over HTTPS or ssh, fetches one commit with no
 trees or blobs, then only the trees and files a command touches, and runs an embedded read-only
 shell over that virtual tree. Nothing on disk is written except the cache and 'pull'.
 
@@ -144,8 +165,9 @@ Cache    ` + cache + `
 Exit     the script's status; 2 usage error or missing --repo; 124 timeout;
          127 unknown command; 128 setup error (auth, repo not found, bad --rev);
          70 internal error
-Env      EXPLOREREPO_REPO default --repo, EXPLOREREPO_DEBUG=1 log requests to stderr,
-         EXPLOREREPO_QUIET silence the HTTPS-fallback note, NO_COLOR disable color
+Env      EXPLOREREPO_REPO default --repo, EXPLOREREPO_TRANSPORT, EXPLOREREPO_AUTH,
+         EXPLOREREPO_CONFIG, HTTPS tokens (see 'help repos'), EXPLOREREPO_DEBUG=1 log requests
+         to stderr, NO_COLOR disable color
 `
 }
 
