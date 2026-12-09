@@ -43,6 +43,36 @@ func TestResolveRev(t *testing.T) {
 	}
 }
 
+// A store shared between repositories must not let a commit id open a commit
+// that only another repository has, when the caller asks for verification.
+func TestVerifyOIDAsksTheRemote(t *testing.T) {
+	f := testutil.NewFixture(t)
+	st, err := store.Open("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	open := func(bare string, verify bool) error {
+		r := repo.New(repo.Config{Transport: transport.Local{Path: bare}, Store: st, CacheKey: bare, Display: "x", VerifyOID: verify})
+		defer r.Close()
+		return r.Open(ctx, f.Commit1.String())
+	}
+	if err := open(f.Bare, true); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	testutil.Git(t, empty, nil, "init", "-q", "--bare")
+	if err := open(empty, false); err != nil {
+		t.Errorf("without verification the shared store answers: %v", err)
+	}
+	if err := open(empty, true); err == nil {
+		t.Error("a repository without the commit opened it from the shared store")
+	}
+	if err := open(f.Bare, true); err != nil {
+		t.Errorf("verified open of a real commit: %v", err)
+	}
+}
+
 func TestOpenAnnotatedTagObjectOID(t *testing.T) {
 	f := testutil.NewFixture(t)
 	r, _ := repotest.Open(t, f.Bare, "", f.TagObj.String())

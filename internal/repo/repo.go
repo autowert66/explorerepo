@@ -38,8 +38,13 @@ type Config struct {
 	Store     *store.Store
 	CacheKey  string
 	Display   string
-	MaxFetch  int64         // bytes of pack data per invocation (0 = 256 MiB)
-	Refresh   bool          // ignore cached refs
+	MaxFetch  int64 // bytes of pack data per invocation (0 = 256 MiB)
+	Refresh   bool  // ignore cached refs
+	// VerifyOID makes Open fetch the commit of a full-OID rev from the remote
+	// even when the store has it, so a shared store cannot vouch for a commit
+	// this repository does not have. Trees and blobs reached from a verified
+	// commit may still come from the store.
+	VerifyOID bool
 	RefsTTL   time.Duration // how long a cached ref listing is trusted (0 = RefsTTL)
 	Logf      func(format string, args ...any)
 }
@@ -279,6 +284,11 @@ func (r *Repo) Open(ctx context.Context, rev string) error {
 	oid, err := r.ResolveRev(ctx, rev)
 	if err != nil {
 		return err
+	}
+	if r.cfg.VerifyOID && len(rev) == 40 && object.IsHex(rev) {
+		if err := r.fetch(ctx, []object.OID{oid}, "tree:0", 1); err != nil {
+			return fmt.Errorf("commit %s: %w", rev, err)
+		}
 	}
 	commit, ci, err := r.peel(ctx, oid)
 	if err != nil {

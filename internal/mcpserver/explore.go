@@ -146,6 +146,9 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	r := repo.New(repo.Config{
 		Transport: tr, Store: s.cfg.Store, CacheKey: key, Display: target.Host + "/" + target.Path,
 		MaxFetch: s.cfg.MaxFetch, RefsTTL: s.cfg.RefsTTL,
+		// With credentials the store may hold another, private repository's
+		// objects: a commit id alone must not unlock them.
+		VerifyOID: s.cfg.Auth == config.Auto,
 	})
 	defer r.Close()
 	if err := r.Open(ctx, in.Rev); err != nil {
