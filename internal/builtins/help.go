@@ -215,6 +215,8 @@ Resources
   --max-fetch BYTES (256M)  --max-files N (20000)  --max-request BYTES (1M)
   --disable-localhost-protection   accept any Host header on a loopback listener (reverse proxy)
 Env  EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  EXPLOREREPO_MCP_HTTP
+Exit 0 on clean shutdown or --help; 2 usage error; 128 setup error (e.g. --auth auto without
+     --allow-host or --allow-repo)
 `
 
 const helpFlags = `Options come before the command or -c script.
@@ -255,6 +257,7 @@ explorerepo lets an agent read or search a remote git repository without cloning
 a host API. It speaks Git protocol v2 over HTTPS or ssh, fetches one commit with no
 trees or blobs, then only the trees and files a command touches, and runs an embedded read-only
 shell over that virtual tree. Nothing on disk is written except the cache and 'pull'.
+'explorerepo mcp' serves the same shell over the Model Context Protocol ('help mcp').
 
 Cache    ` + cache + `
          (EXPLOREREPO_CACHE overrides; at most EXPLOREREPO_CACHE_MAX, default 1G, oldest dropped

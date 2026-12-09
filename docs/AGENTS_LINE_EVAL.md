@@ -3,7 +3,7 @@
 How the line printed by `explorerepo help agents` (`builtins.AgentsLine`) was chosen.
 
 Setup (2026-11-06): opencode 2.2.5, `opencode run --standalone --auto` with DeepSeek V4.1 Flash, run in an
-empty directory with the user's real global config, where only the explorerepo line of `AGENTS.md` was swapped
+empty directory with a real global agent config, where only the explorerepo line of `AGENTS.md` was swapped
 (`XDG_CONFIG_HOME` pointing at a copy whose entries are symlinks). Seven prompts: bat paging (multi-file
 exploration), ripgrep mmap, zod's email regex and httpx's defaults (repo not named), bubbletea FPS and fzf
 `--hscroll-off` (repo named), and a control prompt where the tool should not be used. The answers were correct for

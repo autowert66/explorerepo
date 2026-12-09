@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Live smoke tests against github.com over ssh. Run with EXPLOREREPO_LIVE=1.
+// Live smoke tests against github.com over the default transport (HTTPS). Run with EXPLOREREPO_LIVE=1.
 func TestLiveSmoke(t *testing.T) {
 	if os.Getenv("EXPLOREREPO_LIVE") == "" {
 		t.Skip("set EXPLOREREPO_LIVE=1 to run against github.com")

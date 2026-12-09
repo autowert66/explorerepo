@@ -78,8 +78,8 @@ explorerepo returns only what the script asks for, from any repository you can r
 
 ## Requirements
 
-- To install: Go 1.21 or newer. If your toolchain is older than the version in `go.mod`, `go install`
-  downloads it automatically.
+- To install: Go 1.26 (the `go` line in `go.mod`). An older Go with toolchain downloads enabled
+  (the default since 1.21) fetches it automatically.
 - To reach a remote host: nothing at all for a public repository (HTTPS), a token or netrc entry for
   a private one over HTTPS, or the system `ssh` with a key that can reach the host.
 - For local repositories and the test suite: `git`.
@@ -287,6 +287,12 @@ explorerepo mcp --allow-repo github.com/octocat/Hello-World
 explorerepo mcp --allow-repo 'github.com/acme/*' --auth auto     # private repositories via GITHUB_TOKEN
 ```
 
+### Exit codes
+
+`explorerepo mcp` exits 0 after a clean shutdown or `--help`, 2 for a usage error (bad flag or
+unexpected argument), and 128 for a setup error such as `--auth auto` without `--allow-host` or
+`--allow-repo`. `--http` defaults to `$EXPLOREREPO_MCP_HTTP`.
+
 ### Resources
 
 All calls share one HTTP client with keep-alive connections and one object store.
@@ -309,7 +315,10 @@ Fetched objects and refs are cached under `$EXPLOREREPO_CACHE`, or
 `os.UserCacheDir()/explorerepo` when that is unset (on macOS, `~/Library/Caches/explorerepo`).
 Objects are appended to a few large segment files (`segs/`, 16 MiB each, one write per fetch) rather
 than one file per object, and the cache is bounded: past `$EXPLOREREPO_CACHE_MAX` (default `1G`;
-`0` disables the disk cache) or after 30 days, whole segments are dropped oldest first. Refs are
+`0` disables the disk cache) or after 30 days, whole segments are dropped oldest first. The limit
+is enforced after each flush, except that segments written in the last 10 minutes are kept, so the
+cache can overshoot by that much; `cache gc` enforces it fully. The MCP server keeps its cache in
+`DIR/mcp-<auth>` under the cache directory. Refs are
 cached for 10 minutes so an agent sees a consistent snapshot across calls, and listings older than a
 day are pruned. `--refresh` bypasses the ref cache, and `--no-cache` keeps everything in memory.
 `explorerepo cache` shows what is stored, `cache gc` enforces the limits now, and `cache clear`
@@ -322,7 +331,7 @@ control socket under `$TMPDIR/explorerepo-<uid>/`, which goes away when the mast
 ```sh
 make test                         # offline: builds throwaway repos with the git CLI, uses the local transport
 make race
-make live                         # EXPLOREREPO_LIVE=1: octocat/Hello-World and golang/go over ssh
+make live                         # EXPLOREREPO_LIVE=1: octocat/Hello-World and golang/go over the default transport (HTTPS)
 scripts/probe.sh ssh octocat/Hello-World.git
 ```
 

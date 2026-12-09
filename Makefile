@@ -1,4 +1,4 @@
-.PHONY: build test live vet
+.PHONY: build test race live vet
 build:
 	go build -o bin/explorerepo ./cmd/explorerepo
 test:

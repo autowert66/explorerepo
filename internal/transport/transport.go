@@ -212,7 +212,7 @@ func (s SSH) Open(ctx context.Context) (Conn, error) {
 
 // sshFatal matches the errors after which OpenSSH for Windows (seen with
 // 9.5p2) keeps running instead of exiting, which would otherwise stall the
-// caller until --timeout and starve the HTTPS fallback.
+// caller until --timeout instead of falling back to the other transport.
 func sshFatal(stderr string) bool {
 	for _, m := range []string{
 		"Host key verification failed", "Permission denied", "Could not resolve hostname",

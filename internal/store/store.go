@@ -6,7 +6,9 @@
 // segments are sealed with a sorted index. The disk cache is bounded: once it
 // exceeds its size limit, whole segments are dropped oldest first. The limit is
 // enforced after every Flush, so a store kept open for a long time stays
-// bounded without being closed.
+// bounded without being closed; segments written in the last 10 minutes are
+// kept, so the cache may overshoot by that much until a full collection such
+// as 'cache gc'. The MCP server keeps its store in a mcp-<auth> subdirectory.
 package store
 
 import (

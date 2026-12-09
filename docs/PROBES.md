@@ -13,7 +13,7 @@ Probed: GitHub and GitHub gists (`gist.github.com`, same `agent=git/github-f6e50
 
 | # | Plan assumption | Reality | What the implementation does |
 |---|---|---|---|
-| A | `GIT_PROTOCOL=version=2` + `SendEnv` gives v2 over ssh | **True, unless the user's ssh config has a `ControlMaster`** that was started without `SendEnv=GIT_PROTOCOL`. A mux client silently loses the variable and GitHub answers with a **v0** ref advertisement. Real `git` is affected too (`git -c protocol.version=2 ls-remote git@github.com:...` returned v0 on the probing machine). | The ssh transport always passes its own `ControlPath=/tmp/explorerepo-<uid>/%C` (+ `ControlMaster=auto`, `ControlPersist=300`), so it never reuses a foreign master. `--no-mux` uses `ControlPath=none`. A v0 reply produces a clear error mentioning ControlMaster. |
+| A | `GIT_PROTOCOL=version=2` + `SendEnv` gives v2 over ssh | **True, unless the user's ssh config has a `ControlMaster`** that was started without `SendEnv=GIT_PROTOCOL`. A mux client silently loses the variable and GitHub answers with a **v0** ref advertisement. Real `git` is affected too (`git -c protocol.version=2 ls-remote git@github.com:...` returned v0 on the probing machine). | The ssh transport always passes its own `ControlPath=/tmp/explorerepo-<uid>/%C` [the socket directory is `$TMPDIR/explorerepo-<uid>`, with `/tmp` only as a fallback] (+ `ControlMaster=auto`, `ControlPersist=300`), so it never reuses a foreign master. `--no-mux` uses `ControlPath=none`. A v0 reply produces a clear error mentioning ControlMaster. |
 | B | `deepen 1` + `filter tree:1` on a commit returns commit + root tree in one request | **GitHub rejects it**: `ERR tree filter allows max depth 0, but got 1`. Only `tree:0` (and `blob:*`) are allowed. Local git accepts `tree:1`. | Portable path: commit via `deepen 1` + `tree:0` (commit only), root tree via a second `tree:0` request. One extra round trip on a cold start; when the first walk is recursive, the root tree arrives inside the `blob:none` subtree prefetch instead. |
 | C | `want <tree>` + `filter tree:1` returns just that tree | Wrong on local git 2.56 (and consistent with the depth rule): an explicitly wanted tree counts as depth -1, so `tree:1` also returns its children (6 trees + 7 blobs for the fixture root). **`tree:0` returns exactly that one tree** on both GitHub and local. | Single-tree fetches use `tree:0`. |
 | D | `object-info` may be advertised | **Not advertised by GitHub** (and not by default locally). | `ls -l` prints `?` for sizes of blobs that are not cached yet; sizes appear after the content has been read once. `object-info` is used automatically if a server advertises it. |
@@ -60,7 +60,7 @@ Probed: GitHub and GitHub gists (`gist.github.com`, same `agent=git/github-f6e50
 ## Hosts (2026-11-06)
 
 Run with `explorerepo --repo SPEC -c 'ls | wc -l; grep -rl . --include="README*" . | head -1'`; only github.com had an
-ssh key and known_hosts entry, so the others went through the anonymous HTTPS fallback.
+ssh key and known_hosts entry, so the others went through anonymous HTTPS (the fallback when ssh fails).
 
 | Host | Result | Notes |
 |---|---|---|
