@@ -264,7 +264,7 @@ finish (up to 30 s).
 The operator sets the policy with flags (or the `EXPLOREREPO_MCP_*` variables in `explorerepo help mcp`);
 a caller cannot change it. The CLI's `--transport`, `EXPLOREREPO_AUTH` and config file are not used.
 
-- Transport is always HTTPS. Local paths, `file://`, ssh specs and plain http are refused.
+- Transport is always HTTPS. Local paths, `file://` and ssh specs are refused; an `http://` URL is read over HTTPS.
 - Hosts that resolve to loopback, private, link-local, carrier-grade NAT or other non-public
   addresses are refused when the connection is made, so a DNS name cannot reach them either.
   `--allow-private-network` lifts this, for a server inside a network you trust. Proxy environment

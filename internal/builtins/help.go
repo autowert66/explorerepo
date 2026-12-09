@@ -196,7 +196,7 @@ One tool, 'explore': repo (same specs as --repo, HTTPS hosts only), script (a sh
 It returns stdout, then stderr under '--- stderr ---', then '[exit N]' when nonzero. pull is disabled.
 
 Policy, set by the operator and not changeable by callers
-  Transport is always HTTPS; local paths, file://, ssh and http are refused. Hosts resolving to loopback, private,
+  Transport is always HTTPS; local paths, file:// and ssh are refused; an http:// URL is read over HTTPS. Hosts resolving to loopback, private,
   link-local or other non-public addresses are refused at connect time (--allow-private-network lifts this).
   An explicit port is refused unless it is 443 or named exactly (host:port) in --allow-host/--allow-repo.
   --allow-host HOST        git hosts the explore tool may read (repeatable or comma-separated)

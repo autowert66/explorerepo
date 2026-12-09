@@ -33,6 +33,29 @@ func TestParseHTTPAddr(t *testing.T) {
 	}
 }
 
+func TestMCPUsageErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--http", "abc"}, "invalid --http address \"abc\""},
+		{[]string{"--http=808O"}, "invalid --http address"},
+		{[]string{"--http", "not:an:addr:zz"}, "invalid --http address"},
+		{[]string{"--http", "host.example:99999"}, "invalid --http address"},
+		{[]string{"--timeout", "5"}, "want a duration with a unit, e.g. 5s or 2m"},
+		{[]string{"--max-memory", "lots"}, "want a size like 512M or 2G"},
+		{[]string{"--trusted-host", "x.example"}, "flag --trusted-host only applies with --http"},
+		{[]string{"--path", "/x"}, "flag --path only applies with --http"},
+	} {
+		var out, errb bytes.Buffer
+		code := mcpCmd(tc.args, &out, &errb)
+		s := errb.String()
+		if code != 2 || !bytes.Contains(errb.Bytes(), []byte(tc.want)) || bytes.Contains(errb.Bytes(), []byte("usage:")) {
+			t.Errorf("%v: exit %d, stderr %q; want exit 2 containing %q and no usage text", tc.args, code, s, tc.want)
+		}
+	}
+}
+
 func TestMCPHTTPFlagForms(t *testing.T) {
 	for _, args := range [][]string{
 		{"--http", "--bogus-flag"},

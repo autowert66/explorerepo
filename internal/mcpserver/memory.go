@@ -12,6 +12,9 @@ import (
 // errMemory is the cause recorded on a call the watchdog cancels.
 var errMemory = errors.New("memory limit exceeded")
 
+// errShutdown is the cause recorded on calls cancelled by Server.Shutdown.
+var errShutdown = errors.New("server shutting down")
+
 // inflight tracks running calls so the watchdog can cancel one.
 type inflight struct {
 	mu   sync.Mutex

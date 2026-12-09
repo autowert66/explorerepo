@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/autowert66/explorerepo/internal/builtins"
@@ -54,6 +55,10 @@ type Server struct {
 	cfg   Config
 	sem   chan struct{}
 	calls inflight
+
+	down       context.Context // cancelled by Shutdown
+	cancelDown context.CancelFunc
+	active     atomic.Int64 // calls inside Explore, including those waiting for a slot
 }
 
 // Input is the argument of the explore tool.
@@ -106,8 +111,19 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxFiles <= 0 {
 		cfg.MaxFiles = 20000
 	}
-	return &Server{cfg: cfg, sem: make(chan struct{}, cfg.MaxConcurrent)}, nil
+	s := &Server{cfg: cfg, sem: make(chan struct{}, cfg.MaxConcurrent)}
+	s.down, s.cancelDown = context.WithCancel(context.Background())
+	return s, nil
 }
+
+// Running is the number of calls in progress, including those waiting for a
+// free slot.
+func (s *Server) Running() int { return int(s.active.Load()) }
+
+// Shutdown cancels every call now and any started later: each returns an
+// error result saying the server is stopping instead of leaving its client
+// without a reply.
+func (s *Server) Shutdown() { s.cancelDown() }
 
 func (s *Server) logf(f string, a ...any) {
 	if s.cfg.Logf != nil {
@@ -118,14 +134,23 @@ func (s *Server) logf(f string, a ...any) {
 // Explore opens the repository and runs the script. It waits for a free slot,
 // honors ctx, and turns a panic into an error result.
 func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
+	s.active.Add(1)
+	defer s.active.Add(-1)
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
+	defer context.AfterFunc(s.down, func() { cancelCause(errShutdown) })()
 	start := time.Now()
 	defer func() {
 		if v := recover(); v != nil {
 			res = Result{Text: fmt.Sprintf("explorerepo: internal error: %v", v), IsError: true}
 		}
-		s.logf("explore %s rev=%q: %v, error=%v", in.Repo, in.Rev, time.Since(start).Round(time.Millisecond), res.IsError)
+		outcome := "error=false"
+		if res.IsError {
+			outcome = "error: " + reason(res.Text)
+		}
+		s.logf("explore %s rev=%q: %v, %s", in.Repo, in.Rev, time.Since(start).Round(time.Millisecond), outcome)
 	}()
 
 	select {
@@ -135,13 +160,13 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 		return Result{Text: "explorerepo: server is busy; no free slot before the call's time limit", IsError: true}
 	}
 
-	ctx, cancelCause := context.WithCancelCause(ctx)
 	defer s.calls.add(cancelCause)()
-	defer cancelCause(nil)
-	memoryExceeded := func() bool { return errors.Is(context.Cause(ctx), errMemory) }
 	defer func() {
-		if memoryExceeded() {
+		switch {
+		case errors.Is(context.Cause(ctx), errMemory):
 			res = Result{Text: "explorerepo: memory limit exceeded; the call was cancelled. Narrow the script.", IsError: true}
+		case errors.Is(context.Cause(ctx), errShutdown):
+			res = Result{Text: "explorerepo: the server is shutting down; the call was cancelled. Retry later.", IsError: true}
 		}
 	}()
 
@@ -185,7 +210,27 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 		fmt.Fprintln(stderr, "explorerepo: timed out")
 		out.Status = 124
 	}
-	return Result{Text: format(stdout.String(), stderr.String(), out.Status)}
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+	return Result{Text: format(stdout.String(), stderr.String(), out.Status), IsError: timedOut}
+}
+
+const stderrMarker = "--- stderr ---"
+
+// reason is the first line of an error result, without the "explorerepo: "
+// prefix and cut to a length that suits a log line.
+func reason(text string) string {
+	line := ""
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); l != "" && l != stderrMarker {
+			line = l
+			break
+		}
+	}
+	line = strings.TrimPrefix(line, "explorerepo: ")
+	if len(line) > 300 {
+		line = line[:300] + "..."
+	}
+	return line
 }
 
 func failure(err error) Result {
@@ -205,7 +250,7 @@ func format(stdout, stderr string, status int) string {
 		if b.Len() > 0 && !strings.HasSuffix(stdout, "\n") {
 			b.WriteByte('\n')
 		}
-		b.WriteString("--- stderr ---\n")
+		b.WriteString(stderrMarker + "\n")
 		b.WriteString(stderr)
 		if !strings.HasSuffix(stderr, "\n") {
 			b.WriteByte('\n')

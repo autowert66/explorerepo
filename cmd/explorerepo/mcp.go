@@ -7,9 +7,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -65,6 +67,9 @@ func (f *httpFlag) Set(s string) error {
 // parseHTTPAddr turns PORT, :PORT, HOST, HOST:PORT or [v6]:PORT into a listen
 // address. A missing host means loopback and a missing port means 8080.
 func parseHTTPAddr(s string) (string, error) {
+	bad := func() (string, error) {
+		return "", fmt.Errorf("invalid --http address %q: want PORT, :PORT, HOST or HOST:PORT", s)
+	}
 	host, port := s, "8080"
 	if isDigits(s) {
 		host, port = "127.0.0.1", s
@@ -80,10 +85,13 @@ func parseHTTPAddr(s string) (string, error) {
 		host = "127.0.0.1"
 	}
 	if !isDigits(port) || len(port) > 5 || mustAtoi(port) > 65535 {
-		return "", fmt.Errorf("invalid port in address %q", s)
+		return bad()
 	}
-	if strings.ContainsAny(host, " /\t") {
-		return "", fmt.Errorf("invalid address %q", s)
+	// A host is an IP address, localhost or a dotted name: a bare word is
+	// almost certainly a typo for a port.
+	if _, err := netip.ParseAddr(host); err != nil && host != "localhost" &&
+		(!strings.Contains(host, ".") || strings.ContainsAny(host, " /\\:[]")) {
+		return bad()
 	}
 	return net.JoinHostPort(host, port), nil
 }
@@ -118,16 +126,16 @@ func (l *listFlag) Set(s string) error { *l = append(*l, s); return nil }
 // HTTP with --http.
 func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("explorerepo mcp", flag.ContinueOnError)
-	fl.SetOutput(stderr)
+	fl.SetOutput(io.Discard)
 	fl.Usage = func() {}
 	var (
 		authFlag     = fl.String("auth", os.Getenv(envMCPAuth), "none or auto")
 		allowPrivate = fl.Bool("allow-private-network", false, "allow loopback, private and link-local hosts")
 		cacheDir     = fl.String("cache-dir", "", "cache directory")
 		noCache      = fl.Bool("no-cache", false, "memory-only cache")
-		refsTTL      = fl.Duration("refs-ttl", 30*time.Second, "how long resolved refs are reused")
+		refsTTL      = durFlag(30 * time.Second)
 		concurrent   = fl.Int("max-concurrent", 8, "calls running at once")
-		timeout      = fl.Duration("timeout", 60*time.Second, "time limit per call")
+		timeout      = durFlag(60 * time.Second)
 		maxFiles     = fl.Int("max-files", 20000, "max files per content scan")
 		maxOutput    = byteSize(200 << 10)
 		maxFetch     = byteSize(defaultMaxFetch)
@@ -139,6 +147,8 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		allowHosts   listFlag
 		allowRepos   listFlag
 	)
+	fl.Var(&refsTTL, "refs-ttl", "how long resolved refs are reused")
+	fl.Var(&timeout, "timeout", "time limit per call")
 	maxRequest := byteSize(1 << 20)
 	fl.Var(&maxRequest, "max-request", "max HTTP request body bytes")
 	maxMemory := byteSize(2 << 30)
@@ -161,8 +171,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	for err == nil && httpOpt.bare && fl.NArg() > 0 && looksLikeAddr(fl.Arg(0)) {
 		rest := fl.Args()[1:]
 		if err = httpOpt.Set(fl.Arg(0)); err != nil {
-			fmt.Fprintf(stderr, "explorerepo mcp: --http: %v\n", err)
-			return 2
+			return usageErr(stderr, err)
 		}
 		err = fl.Parse(rest)
 	}
@@ -171,17 +180,29 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, mcpUsage)
 			return 0
 		}
-		fmt.Fprint(stderr, mcpUsage)
-		return 2
+		return usageErr(stderr, err)
 	}
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "explorerepo mcp: "+format+"\n", a...)
 		return exitSetup
 	}
 	if envErr != nil {
-		return fail("%v", envErr)
+		return usageErr(stderr, envErr)
 	}
 	httpAddr := &httpOpt.addr
+	if *httpAddr == "" {
+		var bad string
+		fl.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "trusted-host", "trust-any-host", "disable-localhost-protection", "path", "max-request":
+				bad = f.Name
+			}
+		})
+		if bad != "" {
+			fmt.Fprintf(stderr, "explorerepo mcp: flag --%s only applies with --http\nsee explorerepo mcp --help\n", bad)
+			return 2
+		}
+	}
 	if fl.NArg() > 0 {
 		fmt.Fprintf(stderr, "explorerepo mcp: unexpected argument %q\n", fl.Arg(0))
 		return 2
@@ -233,7 +254,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	logf := func(f string, a ...any) { fmt.Fprintf(stderr, "explorerepo mcp: "+f+"\n", a...) }
 	srv, err := mcpserver.New(mcpserver.Config{
 		Policy: pol, Auth: auth, Getenv: os.Getenv, Client: policy.NewClient(*allowPrivate), Store: st,
-		RefsTTL: *refsTTL, MaxConcurrent: *concurrent, Timeout: *timeout,
+		RefsTTL: time.Duration(refsTTL), MaxConcurrent: *concurrent, Timeout: time.Duration(timeout),
 		MaxOutput: int64(maxOutput), MaxFetch: int64(maxFetch), MaxFiles: *maxFiles, Logf: logf,
 	})
 	if err != nil {
@@ -261,7 +282,12 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	// --auth auto alone.
 	hc := mcpserver.HostCheck{Enforce: auth != config.None && !*trustAny && !*oldTrustAny, Trusted: trusted}
 	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), hc, logf)
-	if err := serveHTTP(ctx, *httpAddr, *httpPath, h, *timeout, logf); err != nil {
+	if err := serveHTTP(ctx, *httpAddr, *httpPath, h, time.Duration(timeout), logf, func() int {
+		stop() // a second signal now ends the process at once
+		n := srv.Running()
+		srv.Shutdown()
+		return n
+	}); err != nil {
 		return fail("%v", err)
 	}
 	return 0
@@ -269,6 +295,36 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 
 // shutdownGrace is how long in-flight calls get to finish after SIGINT or
 // SIGTERM.
+// durFlag is a time.Duration flag whose error says what a duration looks like.
+type durFlag time.Duration
+
+func (d *durFlag) String() string { return time.Duration(*d).String() }
+func (d *durFlag) Set(s string) error {
+	v, err := time.ParseDuration(s)
+	if err != nil || v < 0 {
+		return fmt.Errorf("invalid duration %q: want a duration with a unit, e.g. 5s or 2m", s)
+	}
+	*d = durFlag(v)
+	return nil
+}
+
+var flagValueErr = regexp.MustCompile(`^invalid value "(?s:.*)" for flag -(\S+): (.*)$`)
+
+// usageErr prints a flag error in one line, with a pointer to --help, and
+// returns the usage exit status. The flag package's own wording is trimmed to
+// "--name: reason".
+func usageErr(stderr io.Writer, err error) int {
+	msg := err.Error()
+	if m := flagValueErr.FindStringSubmatch(msg); m != nil {
+		msg = m[2]
+		if !strings.HasPrefix(msg, "invalid --") {
+			msg = "--" + m[1] + ": " + msg
+		}
+	}
+	fmt.Fprintf(stderr, "explorerepo mcp: %s\nsee explorerepo mcp --help\n", msg)
+	return 2
+}
+
 // looksLikeAddr reports whether an argument that follows a bare --http is
 // meant as its address rather than being a stray argument.
 func looksLikeAddr(s string) bool {
@@ -280,7 +336,7 @@ const shutdownGrace = 30 * time.Second
 // serveHTTP serves h on addr until ctx is cancelled, then shuts down
 // gracefully. callTimeout is the longest a call runs, which bounds how long a
 // response may take to be written.
-func serveHTTP(ctx context.Context, addr, path string, h http.Handler, callTimeout time.Duration, logf func(string, ...any)) error {
+func serveHTTP(ctx context.Context, addr, path string, h http.Handler, callTimeout time.Duration, logf func(string, ...any), onStop func() int) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -301,7 +357,11 @@ func serveHTTP(ctx context.Context, addr, path string, h http.Handler, callTimeo
 		return err
 	case <-ctx.Done():
 	}
-	logf("shutting down")
+	n := 0
+	if onStop != nil {
+		n = onStop()
+	}
+	logf("shutting down: waiting up to %v for %d running call(s); press Ctrl-C again to stop now", shutdownGrace, n)
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	if err := hs.Shutdown(sctx); err != nil {

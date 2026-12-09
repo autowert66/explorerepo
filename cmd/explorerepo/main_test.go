@@ -95,7 +95,7 @@ func TestServeHTTPShutsDownOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serveHTTP(ctx, addr, "/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }), time.Second, func(string, ...any) {})
+		done <- serveHTTP(ctx, addr, "/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }), time.Second, func(string, ...any) {}, nil)
 	}()
 	var resp *http.Response
 	for i := 0; i < 50; i++ {

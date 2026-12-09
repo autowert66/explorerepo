@@ -39,6 +39,7 @@ type byteSize int64
 
 func (b *byteSize) String() string { return strconv.FormatInt(int64(*b), 10) }
 func (b *byteSize) Set(s string) error {
+	orig := s
 	s = strings.TrimSpace(strings.ToUpper(s))
 	mult := int64(1)
 	for suffix, m := range map[string]int64{"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30} {
@@ -49,7 +50,7 @@ func (b *byteSize) Set(s string) error {
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 	if err != nil || n < 0 {
-		return fmt.Errorf("invalid size")
+		return fmt.Errorf("invalid size %q: want a size like 512M or 2G", orig)
 	}
 	*b = byteSize(n * mult)
 	return nil
