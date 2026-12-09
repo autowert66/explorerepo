@@ -73,6 +73,31 @@ func TestVerifyOIDAsksTheRemote(t *testing.T) {
 	}
 }
 
+// Commands that take a commit id resolve it through CommitTree; it must ask
+// the remote just as Open does.
+func TestVerifyOIDInCommitTree(t *testing.T) {
+	f := testutil.NewFixture(t)
+	st, err := store.Open("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	commitTree := func(bare string) error {
+		r := repo.New(repo.Config{Transport: transport.Local{Path: bare}, Store: st, CacheKey: bare, Display: "x", VerifyOID: true})
+		defer r.Close()
+		_, _, err := r.CommitTree(ctx, f.Commit1.String())
+		return err
+	}
+	if err := commitTree(f.Bare); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	testutil.Git(t, empty, nil, "init", "-q", "--bare")
+	if err := commitTree(empty); err == nil {
+		t.Error("a repository without the commit resolved it from the shared store")
+	}
+}
+
 func TestOpenAnnotatedTagObjectOID(t *testing.T) {
 	f := testutil.NewFixture(t)
 	r, _ := repotest.Open(t, f.Bare, "", f.TagObj.String())

@@ -69,6 +69,9 @@ type Repo struct {
 	tmu   sync.Mutex
 	trees map[object.OID][]object.Entry
 
+	vmu      sync.Mutex
+	verified map[object.OID]bool // ids confirmed against the remote
+
 	cmpMu  sync.Mutex
 	cmpMem map[object.OID]bool
 
@@ -84,7 +87,7 @@ func New(cfg Config) *Repo {
 	if max <= 0 {
 		max = 256 << 20
 	}
-	return &Repo{cfg: cfg, store: cfg.Store, max: max, trees: map[object.OID][]object.Entry{}, cmpMem: map[object.OID]bool{}}
+	return &Repo{cfg: cfg, store: cfg.Store, max: max, trees: map[object.OID][]object.Entry{}, cmpMem: map[object.OID]bool{}, verified: map[object.OID]bool{}}
 }
 
 func (r *Repo) logf(f string, a ...any) {
@@ -237,7 +240,11 @@ func lookup(m map[string]protocol.Ref, rev string) (protocol.Ref, bool) {
 // (a commit, or for annotated tags the peeled commit).
 func (r *Repo) ResolveRev(ctx context.Context, rev string) (object.OID, error) {
 	if len(rev) == 40 && object.IsHex(rev) {
-		return object.ParseOID(strings.ToLower(rev))
+		oid, err := object.ParseOID(strings.ToLower(rev))
+		if err != nil {
+			return oid, err
+		}
+		return oid, r.verifyOID(ctx, oid, rev)
 	}
 	m, cached, err := r.defaultRefs(ctx, false)
 	if err != nil {
@@ -279,16 +286,34 @@ func (r *Repo) ResolveRev(ctx context.Context, rev string) (object.OID, error) {
 	return ref.OID, nil
 }
 
+// verifyOID fetches a commit named by id from this repository's remote when
+// the repository is configured to verify (see Config.VerifyOID), so that an
+// object cached from another repository is never served on the id alone. Each
+// id is verified once per Repo.
+func (r *Repo) verifyOID(ctx context.Context, oid object.OID, rev string) error {
+	if !r.cfg.VerifyOID {
+		return nil
+	}
+	r.vmu.Lock()
+	done := r.verified[oid]
+	r.vmu.Unlock()
+	if done {
+		return nil
+	}
+	if err := r.fetch(ctx, []object.OID{oid}, "tree:0", 1); err != nil {
+		return fmt.Errorf("commit %s: %w", rev, err)
+	}
+	r.vmu.Lock()
+	r.verified[oid] = true
+	r.vmu.Unlock()
+	return nil
+}
+
 // Open resolves rev and loads the commit, populating Info.
 func (r *Repo) Open(ctx context.Context, rev string) error {
 	oid, err := r.ResolveRev(ctx, rev)
 	if err != nil {
 		return err
-	}
-	if r.cfg.VerifyOID && len(rev) == 40 && object.IsHex(rev) {
-		if err := r.fetch(ctx, []object.OID{oid}, "tree:0", 1); err != nil {
-			return fmt.Errorf("commit %s: %w", rev, err)
-		}
 	}
 	commit, ci, err := r.peel(ctx, oid)
 	if err != nil {
