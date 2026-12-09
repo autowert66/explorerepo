@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/autowert66/explorerepo/internal/builtins"
 	"github.com/autowert66/explorerepo/internal/color"
@@ -78,6 +82,40 @@ func TestMCPRejectsUnsafeSettings(t *testing.T) {
 	}
 	if out, _, code := exec(t, "", "mcp", "--help"); code != 0 || !strings.Contains(out, "--allow-repo") {
 		t.Errorf("mcp --help: %q %d", out, code)
+	}
+}
+
+func TestServeHTTPShutsDownOnCancel(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTP(ctx, addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }), time.Second, func(string, ...any) {})
+	}()
+	var resp *http.Response
+	for i := 0; i < 50; i++ {
+		if resp, err = http.Get("http://" + addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("serveHTTP: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no shutdown after cancel")
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -54,9 +56,14 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		maxFiles     = fl.Int("max-files", 20000, "max files per content scan")
 		maxOutput    = byteSize(200 << 10)
 		maxFetch     = byteSize(defaultMaxFetch)
+		httpAddr     = fl.String("http", os.Getenv(envMCPHTTP), "serve Streamable HTTP on this address instead of stdio")
+		httpPath     = fl.String("path", "/mcp", "URL path of the MCP endpoint")
+		noLocalhost  = fl.Bool("disable-localhost-protection", false, "accept any Host header on loopback")
 		allowHosts   listFlag
 		allowRepos   listFlag
 	)
+	maxRequest := byteSize(1 << 20)
+	fl.Var(&maxRequest, "max-request", "max HTTP request body bytes")
 	fl.Var(&maxOutput, "max-output", "max stdout bytes per call")
 	fl.Var(&maxFetch, "max-fetch", "max pack bytes fetched per call")
 	fl.Var(&allowHosts, "allow-host", "host a call may reach (repeatable)")
@@ -129,15 +136,68 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := srv.MCP(builtins.ModuleVersion()).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+	server := srv.MCP(builtins.ModuleVersion())
+	if *httpAddr == "" {
+		if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+			return fail("%v", err)
+		}
+		return 0
+	}
+	if !strings.HasPrefix(*httpPath, "/") || *httpPath == "/healthz" {
+		return fail("--path must start with / and differ from /healthz")
+	}
+	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), !*noLocalhost)
+	if err := serveHTTP(ctx, *httpAddr, h, *timeout, logf); err != nil {
 		return fail("%v", err)
 	}
 	return 0
 }
 
+// shutdownGrace is how long in-flight calls get to finish after SIGINT or
+// SIGTERM.
+const shutdownGrace = 30 * time.Second
+
+// serveHTTP serves h on addr until ctx is cancelled, then shuts down
+// gracefully. callTimeout is the longest a call runs, which bounds how long a
+// response may take to be written.
+func serveHTTP(ctx context.Context, addr string, h http.Handler, callTimeout time.Duration, logf func(string, ...any)) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	hs := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      callTimeout + 30*time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+	}
+	done := make(chan error, 1)
+	go func() { done <- hs.Serve(ln) }()
+	logf("listening on %s", ln.Addr())
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	logf("shutting down")
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		hs.Close()
+	}
+	return nil
+}
+
 const mcpUsage = `explorerepo mcp: serve the explore tool over the Model Context Protocol.
 
-usage: explorerepo mcp [options]              stdio (for an MCP client that starts this command)
+usage: explorerepo mcp [options]                 stdio, for an MCP client that starts this command
+       explorerepo mcp --http ADDR [options]     Streamable HTTP at --path (default /mcp), stateless;
+                                                 GET /healthz answers ok. No authentication: run it behind
+                                                 a gateway that provides it.
+  --http ADDR (or EXPLOREREPO_MCP_HTTP)  --path /mcp  --max-request BYTES (1M)
+  --disable-localhost-protection         accept any Host header on a loopback listener (reverse proxy)
 
 policy (set by the operator; callers cannot change it; HTTPS only, public hosts only):
   --auth none|auto            none (default): public repositories only. auto: send a credential from
