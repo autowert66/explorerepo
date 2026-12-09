@@ -67,6 +67,35 @@ func TestHTTPRefusalNamesSourceNotSecret(t *testing.T) {
 	}
 }
 
+func TestHTTPRejectedCredentialFallsBackToAnonymous(t *testing.T) {
+	var seen []string
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "bad credentials", http.StatusUnauthorized)
+			return
+		}
+		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+testAdvert)
+	}))
+	defer ts.Close()
+	h := tlsHTTP(ts)
+	h.Cred = &credential.Cred{User: "u", Password: "expired", Source: "GH_TOKEN"}
+	conn, err := h.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if len(seen) != 2 || seen[0] == "" || seen[1] != "" {
+		t.Fatalf("Authorization = %q", seen)
+	}
+	var seen2 []string
+	h = tlsHTTP(authServer(t, "right", &seen2))
+	h.Cred = &credential.Cred{User: "u", Password: "expired", Source: "GH_TOKEN"}
+	if _, err = h.Open(context.Background()); err == nil || !strings.Contains(err.Error(), "GH_TOKEN") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestHTTPAskRetriesOnce(t *testing.T) {
 	var seen []string
 	h := tlsHTTP(authServer(t, "tok", &seen))

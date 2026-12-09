@@ -116,9 +116,20 @@ func (h HTTP) Open(ctx context.Context) (Conn, error) {
 }
 
 // openAuth is open, retried once with the credential Ask supplies when an
-// anonymous request is refused.
+// anonymous request is refused, or once anonymously when Cred is refused.
 func (h HTTP) openAuth(ctx context.Context) (Conn, int, error) {
 	c, status, err := h.open(ctx)
+	if err != nil && h.Cred != nil && authRefused(status) {
+		// A rejected (say, expired) credential must not break a public
+		// repository: retry without it, and report the credentialed error if
+		// that fails too.
+		anon := h
+		anon.Cred = nil
+		if c2, _, err2 := anon.open(ctx); err2 == nil {
+			return c2, http.StatusOK, nil
+		}
+		return c, status, err
+	}
 	if err != nil && h.Cred == nil && h.Ask != nil && authRefused(status) {
 		if cred := h.Ask(ctx); cred != nil {
 			h.Cred = cred
