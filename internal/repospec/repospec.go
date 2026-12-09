@@ -20,6 +20,9 @@ type Spec struct {
 	Port    int
 	Path    string // remote path (ssh) or absolute filesystem path (local)
 	Display string // human readable
+	// ExplicitSSH is set when the spec was written as an ssh URL
+	// (git@host:path or ssh://...), which asks for ssh to be tried first.
+	ExplicitSSH bool
 }
 
 var scp = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
@@ -107,6 +110,7 @@ func Parse(s string) (*Spec, error) {
 			}
 		}
 		sp.Path = sshPath(u.Path)
+		sp.ExplicitSSH = true
 		return finish(sp)
 	case strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || s == "." || strings.HasPrefix(s, "~"):
 		return local(s)
@@ -115,7 +119,7 @@ func Parse(s string) (*Spec, error) {
 		return local(s)
 	}
 	if m := scp.FindStringSubmatch(s); m != nil {
-		return finish(&Spec{User: m[1], Host: m[2], Path: sshPath(m[3])})
+		return finish(&Spec{User: m[1], Host: m[2], Path: sshPath(m[3]), ExplicitSSH: true})
 	}
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
 	first, rest, ok := strings.Cut(s, "/")

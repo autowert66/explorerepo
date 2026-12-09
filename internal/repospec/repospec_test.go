@@ -95,6 +95,18 @@ func TestParseGistEquivalence(t *testing.T) {
 	}
 }
 
+func TestExplicitSSH(t *testing.T) {
+	for s, want := range map[string]bool{
+		"git@github.com:o/r.git": true, "ssh://git@host:2222/o/r": true,
+		"o/r": false, "github.com/o/r": false, "https://github.com/o/r": false, "gist:0123456789abcdef": false,
+	} {
+		sp, err := Parse(s)
+		if err != nil || sp.ExplicitSSH != want {
+			t.Errorf("%s: ExplicitSSH = %v, %v", s, sp != nil && sp.ExplicitSSH, err)
+		}
+	}
+}
+
 func TestCacheKeyStable(t *testing.T) {
 	a, _ := Parse("o/r")
 	b, _ := Parse("github.com/o/r")
