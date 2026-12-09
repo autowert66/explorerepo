@@ -51,8 +51,9 @@ type Config struct {
 
 // Server runs explore calls. It is safe for concurrent use.
 type Server struct {
-	cfg Config
-	sem chan struct{}
+	cfg   Config
+	sem   chan struct{}
+	calls inflight
 }
 
 // Input is the argument of the explore tool.
@@ -133,6 +134,16 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	case <-ctx.Done():
 		return Result{Text: "explorerepo: server is busy; no free slot before the call's time limit", IsError: true}
 	}
+
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer s.calls.add(cancelCause)()
+	defer cancelCause(nil)
+	memoryExceeded := func() bool { return errors.Is(context.Cause(ctx), errMemory) }
+	defer func() {
+		if memoryExceeded() {
+			res = Result{Text: "explorerepo: memory limit exceeded; the call was cancelled. Narrow the script.", IsError: true}
+		}
+	}()
 
 	spec, err := repospec.Parse(in.Repo)
 	if err != nil {

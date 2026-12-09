@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +184,32 @@ func TestBusyServerHonorsContext(t *testing.T) {
 	res := srv.Explore(ctx, Input{Repo: "o/r", Script: "ls"})
 	if !res.IsError || !strings.Contains(res.Text, "busy") {
 		t.Errorf("queued call: %+v", res)
+	}
+}
+
+func TestMemoryWatchdogCancelsARunawayCall(t *testing.T) {
+	spec := gitHTTPServer(t, testutil.NewFixture(t).Bare)
+	srv := newServer(t, openPolicy(t, spec), true, nil)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	// The reported heap is over the limit while the first call runs.
+	var fired atomic.Bool
+	go srv.watchMemory(ctx, 1<<30, 5*time.Millisecond, func() uint64 {
+		srv.calls.mu.Lock()
+		defer srv.calls.mu.Unlock()
+		if len(srv.calls.live) > 0 && !fired.Load() {
+			return 2 << 30
+		}
+		return 0
+	})
+	defer fired.Store(true)
+	res := srv.Explore(ctx, Input{Repo: spec, Script: "a=x; while true; do a=$a$a; a=x; done"})
+	if !res.IsError || !strings.Contains(res.Text, "memory limit exceeded") {
+		t.Errorf("runaway call: %+v", res)
+	}
+	fired.Store(true)
+	if res := srv.Explore(ctx, Input{Repo: spec, Script: "ls"}); res.IsError {
+		t.Errorf("a later call failed: %+v", res)
 	}
 }
 

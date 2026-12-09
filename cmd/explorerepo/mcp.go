@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -64,6 +65,8 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	)
 	maxRequest := byteSize(1 << 20)
 	fl.Var(&maxRequest, "max-request", "max HTTP request body bytes")
+	maxMemory := byteSize(2 << 30)
+	fl.Var(&maxMemory, "max-memory", "server-wide heap limit")
 	fl.Var(&maxOutput, "max-output", "max stdout bytes per call")
 	fl.Var(&maxFetch, "max-fetch", "max pack bytes fetched per call")
 	fl.Var(&allowHosts, "allow-host", "host a call may reach (repeatable)")
@@ -136,6 +139,10 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if maxMemory > 0 {
+		debug.SetMemoryLimit(int64(maxMemory))
+		go srv.WatchMemory(ctx, uint64(maxMemory))
+	}
 	server := srv.MCP(builtins.ModuleVersion())
 	if *httpAddr == "" {
 		if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
@@ -207,6 +214,7 @@ policy (set by the operator; callers cannot change it; HTTPS only, public hosts 
   --allow-private-network     also reach loopback, private and link-local addresses (off by default)
 resources:
   --cache-dir DIR | --no-cache   default: the cache directory plus /mcp-AUTH
+  --max-memory BYTES (2G)   heap limit for the whole server; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)
   --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)
 env: EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  HTTPS tokens (see 'help repos')
