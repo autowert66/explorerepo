@@ -142,9 +142,13 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	defer cancelCause(nil)
 	defer context.AfterFunc(s.down, func() { cancelCause(errShutdown) })()
 	start := time.Now()
+	slotted, ran := false, false // holding a call slot; the script has started
 	defer func() {
 		if v := recover(); v != nil {
 			res = Result{Text: fmt.Sprintf("explorerepo: internal error: %v", v), IsError: true}
+		}
+		if res.IsError && slotted && !ran && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			res = Result{Text: fmt.Sprintf("explorerepo: timed out after %v", s.cfg.Timeout), IsError: true}
 		}
 		outcome := "error=false"
 		if res.IsError {
@@ -156,6 +160,7 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
+		slotted = true
 	case <-ctx.Done():
 		return Result{Text: "explorerepo: server is busy; no free slot before the call's time limit", IsError: true}
 	}
@@ -189,7 +194,7 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	defer r.Close()
 	if err := r.Open(ctx, in.Rev); err != nil {
 		if ctx.Err() != nil {
-			return Result{Text: "explorerepo: timed out opening the repository", IsError: true}
+			return Result{Text: fmt.Sprintf("explorerepo: timed out after %v", s.cfg.Timeout), IsError: true}
 		}
 		return failure(err)
 	}
@@ -202,15 +207,19 @@ func (s *Server) Explore(ctx context.Context, in Input) (res Result) {
 	fsys := vfs.New(r)
 	fsys.Warn = func(m string) { fmt.Fprintf(stderr, "explorerepo: warning: %s\n", m) }
 	name := target.Path[strings.LastIndex(target.Path, "/")+1:]
+	ran = true
 	out := shell.Run(ctx, shell.Options{
 		Repo: r, FS: fsys, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: stderr, MaxOutput: s.cfg.MaxOutput,
 		Cfg: &builtins.Config{MaxFiles: s.cfg.MaxFiles, RepoName: name, Rev: in.Rev, Hosted: true},
 	}, in.Script)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) && out.Status == 0 && !out.Truncated {
-		fmt.Fprintln(stderr, "explorerepo: timed out")
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+	if timedOut && !out.Truncated {
+		// A fetch cut short by the deadline fails with transport noise; the
+		// time limit is the cause worth reporting.
+		stderr.Reset()
+		fmt.Fprintf(stderr, "explorerepo: timed out after %v\n", s.cfg.Timeout)
 		out.Status = 124
 	}
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 	return Result{Text: format(stdout.String(), stderr.String(), out.Status), IsError: timedOut}
 }
 
@@ -293,6 +302,12 @@ type cappedBuffer struct {
 	mu  sync.Mutex
 	b   bytes.Buffer
 	max int
+}
+
+func (c *cappedBuffer) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.b.Reset()
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {

@@ -361,7 +361,11 @@ func serveHTTP(ctx context.Context, addr, path string, h http.Handler, callTimeo
 	if onStop != nil {
 		n = onStop()
 	}
-	logf("shutting down: waiting up to %v for %d running call(s); press Ctrl-C again to stop now", shutdownGrace, n)
+	if n == 0 {
+		logf("shutting down")
+	} else {
+		logf("shutting down: waiting up to %v for %d running call(s); press Ctrl-C again to stop now", shutdownGrace, n)
+	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	if err := hs.Shutdown(sctx); err != nil {
