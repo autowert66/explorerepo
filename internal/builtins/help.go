@@ -198,13 +198,17 @@ It returns stdout, then stderr under '--- stderr ---', then '[exit N]' when nonz
 Policy, set by the operator and not changeable by callers
   Transport is always HTTPS; local paths, file://, ssh and http are refused. Hosts resolving to loopback, private,
   link-local or other non-public addresses are refused at connect time (--allow-private-network lifts this).
+  An explicit port is refused unless it is 443 or named exactly (host:port) in --allow-host/--allow-repo.
   --allow-host HOST        only these hosts (repeatable or comma-separated)
   --allow-repo PATTERN     only these repositories: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
   --auth none|auto         none (default): public repositories only. auto: send EXPLOREREPO_TOKEN, GH_TOKEN/
                            GITHUB_TOKEN, GITLAB_TOKEN or netrc credentials to the host a call names, so it
-                           needs --allow-host or --allow-repo. The git credential helper is never used.
+                           needs --allow-host or --allow-repo. EXPLOREREPO_TOKEN and a netrc 'default'
+                           entry go to every allowed host: prefer per-host variables and one host.
+                           The git credential helper is never used.
 Resources
   --cache-dir DIR | --no-cache   default: the cache directory plus /mcp-AUTH
+  --max-memory BYTES (2G)   heap limit; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)  --max-output BYTES (200K)
   --max-fetch BYTES (256M)  --max-files N (20000)  --max-request BYTES (1M)
   --disable-localhost-protection   accept any Host header on a loopback listener (reverse proxy)

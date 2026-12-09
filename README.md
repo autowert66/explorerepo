@@ -259,17 +259,23 @@ a caller cannot change it. The CLI's `--transport`, `EXPLOREREPO_AUTH` and confi
 - Hosts that resolve to loopback, private, link-local, carrier-grade NAT or other non-public
   addresses are refused when the connection is made, so a DNS name cannot reach them either.
   `--allow-private-network` lifts this, for a server inside a network you trust. Proxy environment
-  variables are ignored, and redirects must stay on the same host over https.
+  variables are ignored, and redirects must stay on the same host, at the same repository path, over
+  https, so a renamed or transferred repository cannot step outside an allowlist.
+- An explicit port is refused unless it is 443 or the operator named that exact `host:port` in
+  `--allow-host` or `--allow-repo`.
 - `--allow-host HOST` and `--allow-repo PATTERN` (repeatable, or comma-separated) restrict what can
   be opened. Patterns match the host and path without `.git`: `github.com/owner/repo`,
   `github.com/owner/*` or `gitlab.com/group/sub/*` (a trailing `/*` matches everything below).
-  Hosts compare case-insensitively; paths compare exactly, except on GitHub. With neither flag, any
+  Hosts compare case-insensitively; paths compare exactly, except on GitHub; folding is ASCII-only. With neither flag, any
   public host is allowed. If both are set, a repository must pass both.
 - `--auth none` (default) is anonymous: public repositories only. `--auth auto` sends the server's own
   token (`EXPLOREREPO_TOKEN`, `GH_TOKEN`/`GITHUB_TOKEN`, `GITLAB_TOKEN`, or `~/.netrc`; see above) to
   the host a call names, so it requires `--allow-host` or `--allow-repo`. The git credential helper
-  is never used. Credentialed and anonymous caches are kept apart, under `mcp-none` and `mcp-auto` in
-  the cache directory.
+  is never used. `EXPLOREREPO_TOKEN` and a netrc `default` entry apply to every host, so they are
+  sent to every allowed host: prefer per-host variables (`GITHUB_TOKEN`, `GITLAB_TOKEN`, a netrc
+  `machine` entry) and allow one host. A full 40-hex `rev` is always checked against the remote in
+  this mode, so cached objects from another repository are never served for it. Credentialed
+  and anonymous caches are kept apart, under `mcp-none` and `mcp-auto` in the cache directory.
 
 ```sh
 # public repositories on any public host
@@ -289,7 +295,10 @@ All calls share one HTTP client with keep-alive connections and one object store
 does not list them each time. At most `--max-concurrent` (8) calls run at once and the rest wait; each call
 has `--timeout` (60s, queue time included), `--max-output` (200K), `--max-fetch` (256M) and
 `--max-files` (20000) limits, as on the command line. `--max-request` (1M) bounds a request body.
-A panic in one call becomes a tool error and does not stop the server.
+`--max-memory` (2G) bounds the whole server's heap: above it the newest running call is cancelled
+with a "memory limit exceeded" tool error. The check runs every 50 ms, so the bound is approximate.
+A panic in one call becomes a tool error and does not stop the server. Inside a call, `help`
+describes only what the server offers.
 
 ## Cache and cleanup
 
