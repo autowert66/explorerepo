@@ -40,11 +40,15 @@ const AgentsLine = "To read or search the source of any remote git repo (a libra
 // Version reports the module version stamped by the Go toolchain: the tag or
 // pseudo-version for go install, a VCS pseudo-version for local builds.
 func Version() string {
-	v := "(devel)"
+	return fmt.Sprintf("explorerepo %s (%s %s/%s)\n%s\n", ModuleVersion(), runtime.Version(), runtime.GOOS, runtime.GOARCH, Source)
+}
+
+// ModuleVersion is the version Version reports, without the surrounding text.
+func ModuleVersion() string {
 	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-		v = bi.Main.Version
+		return bi.Main.Version
 	}
-	return fmt.Sprintf("explorerepo %s (%s %s/%s)\n%s\n", v, runtime.Version(), runtime.GOOS, runtime.GOARCH, Source)
+	return "(devel)"
 }
 
 // Help returns the agent-facing manual, a topic, or a single command's entry.
@@ -206,12 +210,16 @@ var helpDetail = map[string]string{
 `,
 }
 
-const helpText = `explorerepo: a read-only shell over one commit of a remote git repo (no clone).
+// The command reference is split so a caller that cannot run pull can leave
+// its line out (see CommandReference).
+const (
+	helpIntro = `explorerepo: a read-only shell over one commit of a remote git repo (no clone).
 Paths are inside the repo; cwd starts at /. Only the commands below exist (no real programs run).
 Cost: directory listings are cheap; recursive grep/rg/find/tree fetch every file or tree
 under the path - narrow with a path, --include or -g. Output is capped (default 200K).
 
-VIEW      cat [-n -b -s -E] FILE...      head/tail [-n N|-N|-c N] [-q -v] FILE...  (tail -n +N)
+`
+	helpCmdsA = `VIEW      cat [-n -b -s -E] FILE...      head/tail [-n N|-N|-c N] [-q -v] FILE...  (tail -n +N)
           sed -n 'A,Bp' | 'Ap' | 'A,$p' | 'Nq'  FILE     wc [-l -w -c -m]    nl [-b a|t]
           stat PATH...     ls [-a -A -l -1 -R -d -F] [PATH...]     tree [-L N -d -a -F] [PATH]
 FIND      find [PATH...] [-name|-iname|-path|-ipath|-regex PAT] [-type f|d|l] [-maxdepth N]
@@ -225,14 +233,17 @@ TEXT      sort [-r -n -u -f -s -h] [-k N[,M]] [-t C]   uniq [-c -d -u -i]   cut 
 REPO      refs [PREFIX]                list branches/tags (HEAD, refs/heads/, refs/tags/ by default)
           log [-n N] [--oneline] [--format FMT] [--date MODE] [REV]  history of the revision
           git log | git show REV:PATH | git ls-tree [-r -d --name-only] REV [PATH] | git rev-parse [REV]
-          pull [-f] PATH [DEST]        copy a file/dir to the real disk (see 'help pull')
-SHELL     pipes, && || ; $(...), for/while/if, globs (src/*.go), redirect to /dev/null, cd, pwd, echo,
+`
+	helpPull = `          pull [-f] PATH [DEST]        copy a file/dir to the real disk (see 'help pull')
+`
+	helpCmdsB = `SHELL     pipes, && || ; $(...), for/while/if, globs (src/*.go), redirect to /dev/null, cd, pwd, echo,
           printf, test/[ ], read. Env: $REPO $REV $COMMIT. Not available: writes, background jobs,
           process substitution, real programs.
 PROBE     type NAME... | command -v NAME... | which NAME...   report the commands above as available
           (type -p/-P, type -t, type -a, command -V, which -a also work). They print the bare name,
           since these are builtins with no path. CMD --version and CMD --help print a stub.
-Notes     Symlinks pointing outside the repo error out; cd resolves symlinks, so pwd and '..' use
+`
+	helpOutro = `Notes     Symlinks pointing outside the repo error out; cd resolves symlinks, so pwd and '..' use
           the target path; submodules are empty dirs ('not fetched'); LFS files show as pointer
           text. 'ls -l' sizes are '?' when not yet downloaded.
           At a terminal, ls/tree, rg/grep and the log hash are colored and log shows refs (see 'help log').
@@ -246,3 +257,10 @@ Examples
   cd src && ls | wc -l
   pull docs ./docs-copy
 `
+)
+
+const helpText = helpIntro + helpCmdsA + helpPull + helpCmdsB + helpOutro
+
+// CommandReference lists the shell commands and their flags as 'help' does,
+// without pull, which writes to the real disk.
+const CommandReference = helpCmdsA + helpCmdsB

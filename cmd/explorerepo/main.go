@@ -67,6 +67,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 			status = exitInternal
 		}
 	}()
+	if len(args) > 0 && args[0] == "mcp" {
+		return mcpCmd(args[1:], stdout, stderr)
+	}
 	fl := flag.NewFlagSet("explorerepo", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	fl.Usage = func() {} // printed after Parse, to stdout for --help

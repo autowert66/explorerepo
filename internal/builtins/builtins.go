@@ -20,6 +20,7 @@ import (
 type Config struct {
 	MaxFiles int    // max files examined by one recursive content scan
 	RepoName string // default destination name for pull
+	NoPull   bool   // pull is refused: the host's disk must not be written
 	Rev      string
 }
 

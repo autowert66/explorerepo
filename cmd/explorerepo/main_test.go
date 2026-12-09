@@ -65,6 +65,22 @@ func TestModes(t *testing.T) {
 // TestLocalNonBareRepo runs --repo against a normal checkout (not the bare
 // clone). The local transport used to pass --strict, which refused any
 // repository that was not itself a git directory.
+func TestMCPRejectsUnsafeSettings(t *testing.T) {
+	for _, args := range [][]string{
+		{"mcp", "--auth", "auto"},             // credentials need an allowlist
+		{"mcp", "--auth", "git"},              // never runs git
+		{"mcp", "--allow-repo", "github.com"}, // not a pattern
+		{"mcp", "--allow-host", "bad host"},   // not a host
+	} {
+		if out, errOut, code := exec(t, "", args...); code == 0 {
+			t.Errorf("%v accepted: %q %q", args, out, errOut)
+		}
+	}
+	if out, _, code := exec(t, "", "mcp", "--help"); code != 0 || !strings.Contains(out, "--allow-repo") {
+		t.Errorf("mcp --help: %q %d", out, code)
+	}
+}
+
 func TestLocalNonBareRepo(t *testing.T) {
 	f := testutil.NewFixture(t)
 	out, errOut, code := exec(t, "", "--repo", f.Work, "-c", "cat a/a.txt")
