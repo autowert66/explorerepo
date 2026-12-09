@@ -9,13 +9,15 @@ import (
 
 	"github.com/autowert66/explorerepo/internal/builtins"
 	"github.com/autowert66/explorerepo/internal/color"
-	"github.com/autowert66/explorerepo/internal/repospec"
 	"github.com/autowert66/explorerepo/internal/testutil"
 )
 
 func exec(t *testing.T, stdin string, args ...string) (out, errOut string, code int) {
 	t.Helper()
 	t.Setenv("EXPLOREREPO_CACHE", t.TempDir())
+	t.Setenv("EXPLOREREPO_CONFIG", filepath.Join(t.TempDir(), "config")) // never the developer's own
+	t.Setenv("EXPLOREREPO_TRANSPORT", "")
+	t.Setenv("EXPLOREREPO_AUTH", "")
 	t.Setenv("FORCE_COLOR", "") // the developer's shell must not color test output
 	t.Setenv("CLICOLOR_FORCE", "")
 	var o, e bytes.Buffer
@@ -244,40 +246,23 @@ func TestDebugCommands(t *testing.T) {
 	}
 }
 
-func TestFallbackNoteOncePerDay(t *testing.T) {
-	t.Setenv("EXPLOREREPO_CACHE", t.TempDir())
-	t.Setenv("EXPLOREREPO_QUIET", "")
-	spec, err := repospec.Parse("github.com/octocat/Hello-World")
-	if err != nil {
-		t.Fatal(err)
+func TestTransportFlags(t *testing.T) {
+	f := testutil.NewFixture(t)
+	for _, args := range [][]string{
+		{"--https", "--no-https"}, {"--https", "--transport", "ssh"}, {"--transport", "ftp"}, {"--auth", "maybe"},
+	} {
+		if _, _, code := exec(t, "", append([]string{"--repo", f.Bare}, append(args, "ls")...)...); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
 	}
-	var buf bytes.Buffer
-	note := fallbackNote(spec, false, &buf, color.Styler{})
-	if note == nil {
-		t.Fatal("expected a note callback")
+	_, errOut, code := exec(t, "", "--repo", "github.com/o/r", "--transport", "ssh", "--auth", "none", "ls")
+	if code != exitSetup || !strings.Contains(errOut, "conflicts") {
+		t.Errorf("ssh with auth none: %d %q", code, errOut)
 	}
-	note()
-	if !strings.Contains(buf.String(), "anonymous HTTPS") || !strings.Contains(buf.String(), "github.com") {
-		t.Fatalf("note = %q", buf.String())
-	}
-	buf.Reset()
-	note()
-	if buf.Len() != 0 {
-		t.Fatalf("note repeated within a day: %q", buf.String())
-	}
-}
-
-func TestFallbackNoteSuppressed(t *testing.T) {
-	spec, err := repospec.Parse("github.com/octocat/Hello-World")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fallbackNote(spec, true, &bytes.Buffer{}, color.Styler{}) != nil {
-		t.Fatal("--no-cache should suppress the note")
-	}
-	t.Setenv("EXPLOREREPO_QUIET", "1")
-	if fallbackNote(spec, false, &bytes.Buffer{}, color.Styler{}) != nil {
-		t.Fatal("EXPLOREREPO_QUIET should suppress the note")
+	t.Setenv("EXPLOREREPO_AUTH", "bogus")
+	var e bytes.Buffer
+	if code = run([]string{"--repo", f.Bare, "ls"}, strings.NewReader(""), &bytes.Buffer{}, &e); code != exitSetup || !strings.Contains(e.String(), "EXPLOREREPO_AUTH") {
+		t.Errorf("bad env: %d %q", code, e.String())
 	}
 }
 

@@ -190,11 +190,9 @@ type stubTransport struct {
 func (s stubTransport) Open(context.Context) (Conn, error) { return s.conn, s.err }
 
 func TestFallbackPrimaryWins(t *testing.T) {
-	called := false
 	f := Fallback{
-		Primary:    stubTransport{conn: &bufConn{bytes.NewReader([]byte(testAdvert))}},
-		Secondary:  stubTransport{err: errors.New("secondary must not be used")},
-		OnFallback: func() { called = true },
+		Primary:   stubTransport{conn: &bufConn{bytes.NewReader([]byte(testAdvert))}},
+		Secondary: stubTransport{err: errors.New("secondary must not be used")},
 	}
 	conn, err := f.Open(context.Background())
 	if err != nil {
@@ -204,19 +202,14 @@ func TestFallbackPrimaryWins(t *testing.T) {
 	b, _ := io.ReadAll(conn)
 	if string(b) != testAdvert {
 		t.Fatalf("caps = %q", b)
-	}
-	if called {
-		t.Fatal("OnFallback called although the primary succeeded")
 	}
 }
 
 func TestFallbackUsesSecondary(t *testing.T) {
 	ts := newTestGitServer(t, testAdvert)
-	called := false
 	f := Fallback{
-		Primary:    stubTransport{err: errors.New("ssh: permission denied (publickey)")},
-		Secondary:  HTTP{Scheme: "http", Host: ts.host(), Path: "/o/r.git"},
-		OnFallback: func() { called = true },
+		Primary:   stubTransport{err: errors.New("ssh: permission denied (publickey)")},
+		Secondary: HTTP{Scheme: "http", Host: ts.host(), Path: "/o/r.git"},
 	}
 	conn, err := f.Open(context.Background())
 	if err != nil {
@@ -226,9 +219,6 @@ func TestFallbackUsesSecondary(t *testing.T) {
 	b, _ := io.ReadAll(conn)
 	if string(b) != testAdvert {
 		t.Fatalf("caps = %q", b)
-	}
-	if !called {
-		t.Fatal("OnFallback not called")
 	}
 }
 

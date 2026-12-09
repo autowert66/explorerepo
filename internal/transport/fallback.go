@@ -10,14 +10,13 @@ import (
 )
 
 // Fallback opens Primary and, if a session cannot be established, retries with
-// Secondary. It is used to fall back from ssh to anonymous HTTPS when ssh is
-// unusable (no key, port 22 blocked, ssh not installed). A failed Secondary is
-// reported alongside Primary's error so the real cause is never masked.
+// Secondary (for example HTTPS first, ssh when HTTPS is refused or blocked). A
+// failed Secondary is reported alongside Primary's error so the real cause is
+// never masked.
 type Fallback struct {
-	Primary    Transport
-	Secondary  Transport
-	OnFallback func()
-	Logf       func(format string, args ...any)
+	Primary   Transport
+	Secondary Transport
+	Logf      func(format string, args ...any)
 }
 
 // maxAdvertisementBytes mirrors the protocol client's cap on the capability
@@ -35,9 +34,6 @@ func (f Fallback) Open(ctx context.Context) (Conn, error) {
 	fconn, ferr := probe(ctx, f.Secondary)
 	if ferr != nil {
 		return nil, fmt.Errorf("%w (fallback also failed: %v)", err, ferr)
-	}
-	if f.OnFallback != nil {
-		f.OnFallback()
 	}
 	return fconn, nil
 }

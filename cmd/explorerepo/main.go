@@ -1,5 +1,5 @@
 // Command explorerepo lets an agent explore a remote git repository without
-// cloning it: Git protocol v2 over ssh or anonymous HTTPS, lazy filtered
+// cloning it: Git protocol v2 over https or ssh, lazy filtered
 // fetches, and an embedded read-only shell over the commit's virtual tree.
 package main
 
@@ -11,20 +11,19 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/autowert66/explorerepo/internal/builtins"
 	"github.com/autowert66/explorerepo/internal/color"
+	"github.com/autowert66/explorerepo/internal/config"
 	"github.com/autowert66/explorerepo/internal/object"
 	"github.com/autowert66/explorerepo/internal/pack"
 	"github.com/autowert66/explorerepo/internal/protocol"
 	"github.com/autowert66/explorerepo/internal/repo"
 	"github.com/autowert66/explorerepo/internal/repospec"
 	"github.com/autowert66/explorerepo/internal/shell"
-	"github.com/autowert66/explorerepo/internal/store"
 	"github.com/autowert66/explorerepo/internal/transport"
 	"github.com/autowert66/explorerepo/internal/vfs"
 )
@@ -78,8 +77,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		refresh    = fl.Bool("refresh", false, "ignore cached refs")
 		noCache    = fl.Bool("no-cache", false, "memory-only cache")
 		noMux      = fl.Bool("no-mux", false, "disable ssh ControlMaster")
-		forceHTTPS = fl.Bool("https", false, "use anonymous HTTPS instead of ssh")
-		noHTTPS    = fl.Bool("no-https", false, "never fall back to HTTPS when ssh fails")
+		forceHTTPS = fl.Bool("https", false, "alias for --transport https")
+		noHTTPS    = fl.Bool("no-https", false, "alias for --transport ssh")
+		transFlag  = fl.String("transport", "", "auto, https or ssh")
+		authFlag   = fl.String("auth", "", "auto, none or git")
 		maxOutput  = byteSize(200 << 10)
 		maxFetch   = byteSize(defaultMaxFetch)
 		maxFiles   = fl.Int("max-files", 20000, "max files per content scan")
@@ -141,8 +142,45 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		return 2
 	}
 
+	flagTransport, flagAuth := *transFlag, *authFlag
+	if flagTransport != "" {
+		if flagTransport, err = config.ParseTransport(flagTransport); err != nil {
+			fmt.Fprintf(stderr, "explorerepo: --transport: %v\n", err)
+			return 2
+		}
+	}
+	if flagAuth != "" {
+		if flagAuth, err = config.ParseAuth(flagAuth); err != nil {
+			fmt.Fprintf(stderr, "explorerepo: --auth: %v\n", err)
+			return 2
+		}
+	}
+	for _, alias := range []struct {
+		on        bool
+		name, val string
+	}{{*forceHTTPS, "--https", config.HTTPS}, {*noHTTPS, "--no-https", config.SSH}} {
+		if !alias.on {
+			continue
+		}
+		if flagTransport != "" && flagTransport != alias.val {
+			fmt.Fprintf(stderr, "explorerepo: %s conflicts with --transport %s\n", alias.name, flagTransport)
+			return 2
+		}
+		flagTransport = alias.val
+	}
+	set, err := config.Resolve(flagTransport, flagAuth, os.Getenv)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if !spec.Local {
+		if err := set.Check(); err != nil {
+			return fail("%v", err)
+		}
+	}
+	key := cacheKey(spec, set)
+
 	if *check {
-		return checkCmd(context.Background(), spec, *rev, checkTransports(spec, *forceHTTPS, *noHTTPS, *noMux), *timeout, stdout, outC)
+		return checkCmd(context.Background(), spec, *rev, key, buildTransports(spec, set, *noMux, os.Getenv, nil), *timeout, stdout, outC)
 	}
 
 	st, err := openCache(*noCache)
@@ -155,23 +193,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		logf = func(f string, a ...any) { fmt.Fprintf(stderr, "[debug] "+f+"\n", a...) }
 	}
 
-	var tr transport.Transport
-	switch {
-	case spec.Local:
-		tr = transport.Local{Path: spec.Path}
-	case *forceHTTPS:
-		tr = httpTransport(spec)
-	default:
-		ssh := transport.SSH{User: spec.User, Host: spec.Host, Port: spec.Port, Path: spec.Path, NoMux: *noMux}
-		if *noHTTPS {
-			tr = ssh
-		} else {
-			tr = transport.Fallback{
-				Primary: ssh, Secondary: httpTransport(spec),
-				OnFallback: fallbackNote(spec, *noCache, stderr, errC), Logf: logf,
-			}
-		}
-	}
+	tr := combine(buildTransports(spec, set, *noMux, os.Getenv, logf), logf)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -183,7 +205,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 	}
 
 	r := repo.New(repo.Config{
-		Transport: tr, Store: st, CacheKey: spec.CacheKey(), Display: spec.Display,
+		Transport: tr, Store: st, CacheKey: key, Display: spec.Display,
 		MaxFetch: int64(maxFetch), Refresh: *refresh, Logf: logf,
 	})
 	defer r.Close()
@@ -247,61 +269,6 @@ func isTerminal(r io.Reader) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
-
-// checkTransports lists the transports --check tries, in the order a normal
-// run would, honouring --https and --no-https.
-func checkTransports(spec *repospec.Spec, forceHTTPS, noHTTPS, noMux bool) []namedTransport {
-	if spec.Local {
-		return []namedTransport{{"local", spec.Path, transport.Local{Path: spec.Path}}}
-	}
-	var out []namedTransport
-	if !forceHTTPS {
-		u := fmt.Sprintf("%s@%s:%s", spec.User, spec.Host, strings.TrimPrefix(spec.Path, "/"))
-		if spec.Port != 0 {
-			u = fmt.Sprintf("ssh://%s@%s:%d/%s", spec.User, spec.Host, spec.Port, strings.TrimPrefix(spec.Path, "/"))
-		}
-		out = append(out, namedTransport{"ssh", u, transport.SSH{User: spec.User, Host: spec.Host, Port: spec.Port, Path: spec.Path, NoMux: noMux}})
-	}
-	if !noHTTPS {
-		out = append(out, namedTransport{"https", "https://" + spec.Host + "/" + strings.TrimPrefix(spec.Path, "/"), httpTransport(spec)})
-	}
-	return out
-}
-
-const httpsNote = "explorerepo: note: ssh to %s failed, using anonymous HTTPS (public repositories only, rate-limited);\n" +
-	"            set up an ssh key for private repositories and the best experience. This note appears once a day.\n"
-
-// httpTransport builds the anonymous HTTPS transport for a spec. An ssh port in
-// the spec (ssh://host:2222/...) is not an HTTPS port, so the default is used.
-func httpTransport(spec *repospec.Spec) transport.HTTP {
-	return transport.HTTP{Host: spec.Host, Path: spec.Path}
-}
-
-// fallbackNote returns a callback that prints the HTTPS-fallback hint to w at
-// most once per day. It stays silent under --no-cache (nowhere to record the
-// timestamp) and $EXPLOREREPO_QUIET.
-func fallbackNote(spec *repospec.Spec, noCache bool, w io.Writer, s color.Styler) func() {
-	if noCache || os.Getenv("EXPLOREREPO_QUIET") != "" {
-		return nil
-	}
-	return func() {
-		dir, err := store.DefaultDir()
-		if err != nil {
-			return
-		}
-		path := filepath.Join(dir, "https-fallback-note")
-		if b, err := os.ReadFile(path); err == nil {
-			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b))); err == nil && time.Since(t) < 24*time.Hour {
-				return
-			}
-		}
-		fmt.Fprint(w, s.Yellow(fmt.Sprintf(httpsNote, spec.Host)))
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return
-		}
-		_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339)), 0o600)
-	}
 }
 
 func debugCmd(ctx context.Context, tr transport.Transport, args []string, stdout, stderr io.Writer, maxFetch int64) int {
@@ -381,19 +348,21 @@ func debugCmd(ctx context.Context, tr transport.Transport, args []string, stdout
 	return 0
 }
 
-const usage = `explorerepo: read or search a remote git repo without cloning it (read-only shell, ssh or HTTPS).
+const usage = `explorerepo: read or search a remote git repo without cloning it (read-only shell, HTTPS or ssh).
 
 usage: explorerepo --repo SPEC [--rev REV] [options] -c 'SCRIPT'
        explorerepo --repo SPEC [--rev REV] [options] CMD [ARGS...]
        explorerepo --repo SPEC [--rev REV] [options] < script.sh
 
 SPEC:    owner/repo (GitHub), gitlab.com/group/repo, gist:ID, any https:// ssh:// git@ URL, local path
-options: --rev (alias --hash)  --refresh  --no-cache  --no-mux  --https  --no-https
+options: --rev (alias --hash)  --refresh  --no-cache  --no-mux
+         --transport auto|https|ssh (auto)  --auth auto|none|git (auto)  [--https, --no-https: aliases]
          --max-output BYTES (200K)  --max-fetch BYTES (256M)
          --max-files N (20000)  --timeout DUR (60s)  --color WHEN (auto)  --version
-         --check   test ssh and HTTPS against SPEC step by step (does my host work?)
-env:     EXPLOREREPO_REPO  EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX  EXPLOREREPO_DEBUG=1  EXPLOREREPO_QUIET
-         NO_COLOR
+         --check   test each transport against SPEC step by step (does my host work?)
+env:     EXPLOREREPO_REPO  EXPLOREREPO_TRANSPORT  EXPLOREREPO_AUTH  EXPLOREREPO_CONFIG
+         EXPLOREREPO_TOKEN  GH_TOKEN/GITHUB_TOKEN  GITLAB_TOKEN  (HTTPS credentials, see 'help repos')
+         EXPLOREREPO_CACHE  EXPLOREREPO_CACHE_MAX  EXPLOREREPO_DEBUG=1  NO_COLOR
 
 more:    explorerepo help          shell commands and their flags
          explorerepo help flags    the command-line options

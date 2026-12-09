@@ -21,25 +21,18 @@ import (
 // subtree larger than this is reported as not checked rather than failed.
 const checkBudget = 32 << 20
 
-type namedTransport struct {
-	name, url string
-	tr        transport.Transport
-}
-
-// checkCmd tries each transport on its own, without the cache or the ssh->HTTPS
-// fallback, and reports every step explorerepo needs from the server: connect
+// checkCmd tries each transport on its own, in the order a run would, without
+// the object cache or the fallback between them, and reports every step explorerepo needs from the server: connect
 // with protocol v2 and filter support, list refs, fetch the commit, one tree, a
 // subtree in one request, and a blob.
-func checkCmd(ctx context.Context, spec *repospec.Spec, rev string, trs []namedTransport, timeout time.Duration, w io.Writer, s color.Styler) int {
+func checkCmd(ctx context.Context, spec *repospec.Spec, rev, cacheKey string, trs []namedTransport, timeout time.Duration, w io.Writer, s color.Styler) int {
 	fmt.Fprintln(w, s.Bold("explorerepo --check "+spec.Display))
-	var ok, failed []string
+	var ok []string
 	for _, t := range trs {
-		fmt.Fprintf(w, "\n%s  %s\n", s.Bold(t.name), t.url)
+		fmt.Fprintf(w, "\n%s  %s\n", s.Bold(t.label), t.url)
 		tctx, cancel := context.WithTimeout(ctx, timeout)
-		if checkTransport(tctx, spec, rev, t.tr, w, s) {
-			ok = append(ok, t.name)
-		} else {
-			failed = append(failed, t.name)
+		if checkTransport(tctx, spec, rev, cacheKey, t.tr, w, s) {
+			ok = append(ok, t.label)
 		}
 		cancel()
 	}
@@ -48,19 +41,13 @@ func checkCmd(ctx context.Context, spec *repospec.Spec, rev string, trs []namedT
 	case len(ok) == 0:
 		fmt.Fprintf(w, "%s %s\n", s.Bold("verdict:"), s.Red("explorerepo cannot read "+spec.Display+" (see the FAIL lines above)"))
 		return exitSetup
-	case ok[0] == "https":
-		fmt.Fprintf(w, "%s %s", s.Bold("verdict:"), s.Green("works over https (public repositories only)"))
-		if len(failed) > 0 {
-			fmt.Fprintf(w, "; ssh failed, so private repositories on %s need a working ssh key", spec.Host)
-		}
-		fmt.Fprintln(w)
 	default:
 		fmt.Fprintf(w, "%s %s\n", s.Bold("verdict:"), s.Green("works over "+strings.Join(ok, " and ")))
 	}
 	return 0
 }
 
-func checkTransport(ctx context.Context, spec *repospec.Spec, rev string, tr transport.Transport, w io.Writer, s color.Styler) bool {
+func checkTransport(ctx context.Context, spec *repospec.Spec, rev, cacheKey string, tr transport.Transport, w io.Writer, s color.Styler) bool {
 	step := func(name string, fn func() (string, error)) bool {
 		start := time.Now()
 		msg, err := fn()
@@ -92,7 +79,7 @@ func checkTransport(ctx context.Context, spec *repospec.Spec, rev string, tr tra
 		fmt.Fprintf(w, "  %s %v\n", s.Err("FAIL"), err)
 		return false
 	}
-	r := repo.New(repo.Config{Transport: tr, Store: st, CacheKey: spec.CacheKey(), Display: spec.Display, MaxFetch: checkBudget})
+	r := repo.New(repo.Config{Transport: tr, Store: st, CacheKey: cacheKey, Display: spec.Display, MaxFetch: checkBudget})
 	defer r.Close()
 
 	name := rev

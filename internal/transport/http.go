@@ -10,20 +10,52 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/autowert66/explorerepo/internal/credential"
 )
 
 // userAgent identifies the client to the server. Git itself sends "git/<ver>".
 const userAgent = "git/2.56.0"
 
-// HTTP talks git protocol v2 to a remote upload-pack over smart HTTP. It is
-// anonymous by design: no credentials, no credential helpers, no prompts, and
-// no GitHub API. Public repositories are readable this way; private ones are
-// not, and still need ssh.
+// HTTP talks git protocol v2 to a remote upload-pack over smart HTTP, with no
+// host API. It is anonymous unless Cred is set (or Ask supplies one after the
+// server refuses the anonymous request); a credential is sent as HTTP Basic
+// auth, only over https and never to a redirect target on another host.
 type HTTP struct {
 	Scheme string // "https" (default) or "http"
 	Host   string // host[:port]
 	Path   string // repository path, e.g. /owner/repo.git
 	Client *http.Client
+
+	Cred *credential.Cred
+	// Ask, if set, is called after an anonymous request is refused with 401,
+	// 403 or 404; a non-nil result is used for a retry. It should remember its
+	// answer, as it can be called again for the bare-path retry.
+	Ask func(ctx context.Context) *credential.Cred
+	// NoCredHint completes the error for a refusal when no credential was sent.
+	NoCredHint string
+}
+
+// redirectPolicy follows at most 10 redirects and drops the Authorization
+// header unless the target is https on the host the request started at (Go
+// would also forward it to subdomains and to plain http).
+func redirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+var defaultClient = &http.Client{CheckRedirect: redirectPolicy}
+
+// authorize adds the credential to req; plain http never carries one.
+func (h HTTP) authorize(req *http.Request) {
+	if h.Cred != nil && h.scheme() == "https" {
+		req.SetBasicAuth(h.Cred.User, h.Cred.Password)
+	}
 }
 
 func (h HTTP) scheme() string {
@@ -37,7 +69,7 @@ func (h HTTP) client() *http.Client {
 	if h.Client != nil {
 		return h.Client
 	}
-	return http.DefaultClient
+	return defaultClient
 }
 
 // base is the repository URL without a trailing slash.
@@ -45,15 +77,27 @@ func (h HTTP) base() string {
 	return h.scheme() + "://" + h.Host + "/" + strings.TrimPrefix(h.Path, "/")
 }
 
-// statusError describes a non-200 response. Anonymous HTTPS cannot read private
-// repositories, which hosts report as 401 or (to avoid leaking existence) 404.
-func statusError(base string, resp *http.Response) error {
-	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return fmt.Errorf("%s: HTTP %s (repository not found, or private: anonymous HTTPS cannot read private repositories)",
-			base, resp.Status)
+// authRefused reports a status hosts use for a repository the caller cannot
+// read: 401, 403 or (to avoid leaking existence) 404.
+func authRefused(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound
+}
+
+// statusError describes a non-200 response. It names the credential's source,
+// never its value.
+func (h HTTP) statusError(resp *http.Response) error {
+	base := h.base()
+	if !authRefused(resp.StatusCode) {
+		return fmt.Errorf("%s: HTTP %s", base, resp.Status)
 	}
-	return fmt.Errorf("%s: HTTP %s", base, resp.Status)
+	if h.Cred != nil {
+		return fmt.Errorf("%s: HTTP %s (repository not found or the credential from %s cannot read it)", base, resp.Status, h.Cred.Source)
+	}
+	hint := ""
+	if h.NoCredHint != "" {
+		hint = ": " + h.NoCredHint
+	}
+	return fmt.Errorf("%s: HTTP %s (repository not found, or private%s)", base, resp.Status, hint)
 }
 
 // Open fetches the capability advertisement; the returned Conn then posts one
@@ -61,14 +105,27 @@ func statusError(base string, resp *http.Response) error {
 // Repository specs get a ".git" suffix, which most hosts accept; some (e.g.
 // sourcehut) only serve the bare name, so a 404 is retried without it.
 func (h HTTP) Open(ctx context.Context) (Conn, error) {
-	c, status, err := h.open(ctx)
+	c, status, err := h.openAuth(ctx)
 	if bare, ok := strings.CutSuffix(h.Path, ".git"); ok && status == http.StatusNotFound {
 		h.Path = bare
-		if c2, _, err2 := h.open(ctx); err2 == nil {
+		if c2, _, err2 := h.openAuth(ctx); err2 == nil {
 			return c2, nil
 		}
 	}
 	return c, err
+}
+
+// openAuth is open, retried once with the credential Ask supplies when an
+// anonymous request is refused.
+func (h HTTP) openAuth(ctx context.Context) (Conn, int, error) {
+	c, status, err := h.open(ctx)
+	if err != nil && h.Cred == nil && h.Ask != nil && authRefused(status) {
+		if cred := h.Ask(ctx); cred != nil {
+			h.Cred = cred
+			return h.open(ctx)
+		}
+	}
+	return c, status, err
 }
 
 // open is Open for one path; status is the info/refs HTTP status, or 0.
@@ -80,13 +137,14 @@ func (h HTTP) open(ctx context.Context) (_ Conn, status int, _ error) {
 	req.Header.Set("Git-Protocol", "version=2")
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/x-git-upload-pack-advertisement")
+	h.authorize(req)
 	resp, err := h.client().Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", h.base(), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, statusError(h.base(), resp)
+		return nil, resp.StatusCode, h.statusError(resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -218,6 +276,7 @@ func (c *httpConn) post(body []byte) error {
 	req.Header.Set("Accept", "application/x-git-upload-pack-result")
 	req.Header.Set("Git-Protocol", "version=2")
 	req.Header.Set("User-Agent", userAgent)
+	c.h.authorize(req)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s: %w", c.h.base(), err)
@@ -228,7 +287,7 @@ func (c *httpConn) post(body []byte) error {
 		if msg := strings.TrimSpace(string(b)); msg != "" {
 			return fmt.Errorf("%s: HTTP %s: %s", c.h.base(), resp.Status, msg)
 		}
-		return statusError(c.h.base(), resp)
+		return c.h.statusError(resp)
 	}
 	c.mu.Lock()
 	if c.resp != nil {
