@@ -341,3 +341,57 @@ func openT(t *testing.T, dir string, memMax int64) (*Store, error) {
 	}
 	return s, err
 }
+
+func TestOpenStoreStaysBounded(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openT(t, dir, 1<<20)
+	s.segMax = 4 << 10
+	s.SetMaxBytes(16 << 10)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := 0; i < 200; i++ {
+		d := make([]byte, 1<<10)
+		for j := range d {
+			d[j] = byte(rng.UintN(256))
+		}
+		if err := s.Put(object.Hash(object.Blob, d), object.Blob, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without Close, the limit holds up to the active segment's slack.
+	if st := s.Stats(); st.Bytes > 16<<10+8<<10 {
+		t.Fatalf("cache grew to %d bytes with limit %d", st.Bytes, 16<<10)
+	}
+}
+
+func TestGetDuringGC(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openT(t, dir, 1<<10) // tiny memory LRU: reads go to disk
+	s.segMax = 4 << 10
+	s.SetMaxBytes(16 << 10)
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			var seen []object.OID
+			for i := 0; i < 150; i++ {
+				d := []byte(fmt.Sprintf("%d-%d-%s", w, i, bytes.Repeat([]byte("x"), 700)))
+				oid := object.Hash(object.Blob, d)
+				s.Put(oid, object.Blob, d)
+				seen = append(seen, oid)
+				if i%5 == 0 {
+					s.Flush()
+				}
+				for _, o := range seen[max(0, len(seen)-8):] {
+					if _, got, ok := s.Get(o); ok && object.Hash(object.Blob, got) != o {
+						t.Errorf("corrupt read for %s", o)
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+}

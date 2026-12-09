@@ -25,11 +25,13 @@ func (s *Store) GC(full bool) error {
 	if s.dir == "" {
 		return nil
 	}
+	// Lock order is s.mu, then the disk lock, as in flushLocked.
+	s.mu.Lock()
 	unlock, err := s.lockDisk()
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	s.mu.Lock()
 	s.reload()
 	var total int64
 	for _, sg := range s.segs {
@@ -225,11 +227,13 @@ func (s *Store) Clear() error {
 	if s.dir == "" {
 		return nil
 	}
+	// Lock order is s.mu, then the disk lock, as in flushLocked.
+	s.mu.Lock()
 	unlock, err := s.lockDisk()
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	s.mu.Lock()
 	for _, sg := range s.segs {
 		sg.close()
 	}

@@ -4,7 +4,9 @@
 // Objects are appended to the newest segment in one write per fetch, under a
 // file lock shared by every explorerepo process using the directory. Full
 // segments are sealed with a sorted index. The disk cache is bounded: once it
-// exceeds its size limit, whole segments are dropped oldest first.
+// exceeds its size limit, whole segments are dropped oldest first. The limit is
+// enforced after every Flush, so a store kept open for a long time stays
+// bounded without being closed.
 package store
 
 import (
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/autowert66/explorerepo/internal/object"
@@ -63,9 +66,11 @@ type Store struct {
 
 	segMax   int64
 	diskMax  int64
-	segs     []*segment // ascending gen; the last may be active
-	maxGen   uint32     // highest generation seen on disk
-	minValid uint32     // oldest generation with no evicted segment after it
+	segs     []*segment  // ascending gen; the last may be active
+	maxGen   uint32      // highest generation seen on disk
+	minValid uint32      // oldest generation with no evicted segment after it
+	gcBusy   atomic.Bool // a maybeGC is running
+	closed   atomic.Bool
 	pending  map[object.OID]memEntry
 	pendSize int64
 	marks    map[object.OID]uint32 // complete.log, loaded on first use
@@ -139,7 +144,7 @@ func Open(dir string, memMax int64) (*Store, error) {
 	return s, nil
 }
 
-// SetMaxBytes sets the disk cache limit enforced on Close and GC.
+// SetMaxBytes sets the disk cache limit enforced on Flush, Close and GC.
 func (s *Store) SetMaxBytes(n int64) { s.diskMax = n }
 
 func (s *Store) segDir() string { return filepath.Join(s.dir, "segs") }
@@ -438,30 +443,61 @@ func (s *Store) Put(oid object.OID, t object.Type, data []byte) error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if _, ok := s.pending[oid]; ok {
+		s.mu.Unlock()
 		return nil
 	}
 	// Only the loaded view is consulted: every object of a fresh pack is a
 	// miss, and flushLocked drops what other processes wrote meanwhile.
 	for _, sg := range s.segs {
 		if _, ok := sg.lookup(oid); ok {
+			s.mu.Unlock()
 			return nil
 		}
 	}
 	s.pending[oid] = memEntry{oid, t, data}
 	s.pendSize += int64(len(data))
-	if s.pendSize >= pendingMax {
-		return s.flushLocked()
+	if s.pendSize < pendingMax {
+		s.mu.Unlock()
+		return nil
 	}
-	return nil
+	err := s.flushLocked()
+	s.mu.Unlock()
+	s.maybeGC()
+	return err
 }
 
-// Flush appends pending objects to the active segment in one write.
+// Flush appends pending objects to the active segment in one write. A
+// long-lived store also enforces its size limit and runs due housekeeping
+// here, since it may never be closed.
 func (s *Store) Flush() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.flushLocked()
+	err := s.flushLocked()
+	s.mu.Unlock()
+	s.maybeGC()
+	return err
+}
+
+// maybeGC runs GC when the disk cache exceeds its limit with a sealed segment
+// left to drop, or when periodic housekeeping is due. It must be called
+// without s.mu held. Only one collection runs at a time; a caller that finds
+// one in progress returns at once. Readers are held off only for the brief
+// eviction step inside GC, never for the file removal and ref pruning.
+func (s *Store) maybeGC() {
+	if s.dir == "" || s.closed.Load() || !s.gcBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.gcBusy.Store(false)
+	s.mu.Lock()
+	var total int64
+	for _, sg := range s.segs {
+		total += sg.size
+	}
+	evictable := len(s.segs) > 0 && s.segs[0].idx != nil
+	s.mu.Unlock()
+	if total > s.diskMax && evictable || s.housekeepingDue() {
+		s.GC(false)
+	}
 }
 
 func (s *Store) flushLocked() error {
@@ -586,7 +622,14 @@ func (s *Store) Close() error {
 	if s.dir == "" {
 		return nil
 	}
-	err := s.Flush()
+	s.closed.Store(true) // stop opportunistic collection before the final one
+	s.mu.Lock()
+	err := s.flushLocked()
+	s.mu.Unlock()
+	for !s.gcBusy.CompareAndSwap(false, true) { // let a running collection finish
+		time.Sleep(time.Millisecond)
+	}
+	defer s.gcBusy.Store(false)
 	s.mu.Lock()
 	var total int64
 	for _, sg := range s.segs {
