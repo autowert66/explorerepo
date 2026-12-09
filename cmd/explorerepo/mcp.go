@@ -32,7 +32,81 @@ const (
 	envMCPAllowHost = "EXPLOREREPO_MCP_ALLOW_HOST"
 	envMCPAllowRepo = "EXPLOREREPO_MCP_ALLOW_REPO"
 	envMCPHTTP      = "EXPLOREREPO_MCP_HTTP"
+	envMCPTrusted   = "EXPLOREREPO_MCP_TRUSTED_HOST"
 )
+
+// defaultHTTPAddr is where --http listens when given no address.
+const defaultHTTPAddr = "127.0.0.1:8080"
+
+// httpFlag is --http, whose address is optional. It reports itself as a
+// boolean flag so that a bare --http parses; mcpCmd then takes a following
+// argument as the address.
+type httpFlag struct {
+	addr string // the resolved listen address; empty when HTTP is off
+	bare bool   // set without an address
+}
+
+func (f *httpFlag) String() string   { return f.addr }
+func (f *httpFlag) IsBoolFlag() bool { return true }
+func (f *httpFlag) Set(s string) error {
+	switch s {
+	case "false":
+		f.addr, f.bare = "", false
+		return nil
+	case "true", "":
+		f.addr, f.bare = defaultHTTPAddr, true
+		return nil
+	}
+	a, err := parseHTTPAddr(s)
+	f.addr, f.bare = a, false
+	return err
+}
+
+// parseHTTPAddr turns PORT, :PORT, HOST, HOST:PORT or [v6]:PORT into a listen
+// address. A missing host means loopback and a missing port means 8080.
+func parseHTTPAddr(s string) (string, error) {
+	host, port := s, "8080"
+	if isDigits(s) {
+		host, port = "127.0.0.1", s
+	} else if h, p, err := net.SplitHostPort(s); err == nil {
+		host = h
+		if p != "" {
+			port = p
+		}
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		host = s[1 : len(s)-1]
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if !isDigits(port) || len(port) > 5 || mustAtoi(port) > 65535 {
+		return "", fmt.Errorf("invalid port in address %q", s)
+	}
+	if strings.ContainsAny(host, " /\t") {
+		return "", fmt.Errorf("invalid address %q", s)
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func mustAtoi(s string) int {
+	n := 0
+	for _, r := range s {
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
 
 // listFlag is a repeatable flag whose values may also be comma-separated.
 type listFlag []string
@@ -57,9 +131,11 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		maxFiles     = fl.Int("max-files", 20000, "max files per content scan")
 		maxOutput    = byteSize(200 << 10)
 		maxFetch     = byteSize(defaultMaxFetch)
-		httpAddr     = fl.String("http", os.Getenv(envMCPHTTP), "serve Streamable HTTP on this address instead of stdio")
+		httpOpt      httpFlag
 		httpPath     = fl.String("path", "/mcp", "URL path of the MCP endpoint")
-		noLocalhost  = fl.Bool("disable-localhost-protection", false, "accept any Host header on loopback")
+		trustAny     = fl.Bool("trust-any-host", false, "accept any Host header")
+		oldTrustAny  = fl.Bool("disable-localhost-protection", false, "alias of --trust-any-host")
+		trustedHosts listFlag
 		allowHosts   listFlag
 		allowRepos   listFlag
 	)
@@ -69,9 +145,28 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	fl.Var(&maxMemory, "max-memory", "server-wide heap limit")
 	fl.Var(&maxOutput, "max-output", "max stdout bytes per call")
 	fl.Var(&maxFetch, "max-fetch", "max pack bytes fetched per call")
-	fl.Var(&allowHosts, "allow-host", "host a call may reach (repeatable)")
-	fl.Var(&allowRepos, "allow-repo", "repository pattern a call may open (repeatable)")
-	if err := fl.Parse(args); err != nil {
+	fl.Var(&allowHosts, "allow-host", "git host the explore tool may read (repeatable)")
+	fl.Var(&allowRepos, "allow-repo", "repository pattern the explore tool may read (repeatable)")
+	fl.Var(&trustedHosts, "trusted-host", "Host header to accept (repeatable)")
+	fl.Var(&httpOpt, "http", "serve Streamable HTTP, optionally on ADDR, instead of stdio")
+	var envErr error
+	if v := os.Getenv(envMCPHTTP); v != "" {
+		if envErr = httpOpt.Set(v); envErr != nil {
+			envErr = fmt.Errorf("%s: %v", envMCPHTTP, envErr)
+		}
+	}
+	err := fl.Parse(args)
+	// A bare --http stops flag parsing at a following address; take it and
+	// carry on with the flags after it.
+	for err == nil && httpOpt.bare && fl.NArg() > 0 && looksLikeAddr(fl.Arg(0)) {
+		rest := fl.Args()[1:]
+		if err = httpOpt.Set(fl.Arg(0)); err != nil {
+			fmt.Fprintf(stderr, "explorerepo mcp: --http: %v\n", err)
+			return 2
+		}
+		err = fl.Parse(rest)
+	}
+	if err != nil {
 		if err == flag.ErrHelp {
 			fmt.Fprint(stdout, mcpUsage)
 			return 0
@@ -83,6 +178,10 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "explorerepo mcp: "+format+"\n", a...)
 		return exitSetup
 	}
+	if envErr != nil {
+		return fail("%v", envErr)
+	}
+	httpAddr := &httpOpt.addr
 	if fl.NArg() > 0 {
 		fmt.Fprintf(stderr, "explorerepo mcp: unexpected argument %q\n", fl.Arg(0))
 		return 2
@@ -130,6 +229,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	st.SetMaxBytes(max)
 	defer st.Close()
 
+	trusted := append(policy.SplitList([]string{os.Getenv(envMCPTrusted)}), policy.SplitList(trustedHosts)...)
 	logf := func(f string, a ...any) { fmt.Fprintf(stderr, "explorerepo mcp: "+f+"\n", a...) }
 	srv, err := mcpserver.New(mcpserver.Config{
 		Policy: pol, Auth: auth, Getenv: os.Getenv, Client: policy.NewClient(*allowPrivate), Store: st,
@@ -156,8 +256,12 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	if !strings.HasPrefix(*httpPath, "/") || *httpPath == "/healthz" {
 		return fail("--path must start with / and differ from /healthz")
 	}
-	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), !*noLocalhost)
-	if err := serveHTTP(ctx, *httpAddr, h, *timeout, logf); err != nil {
+	// Without credentials there is nothing a rebinding page could steal from a
+	// server that reads only public repositories, so the Host check is for
+	// --auth auto alone.
+	hc := mcpserver.HostCheck{Enforce: auth != config.None && !*trustAny && !*oldTrustAny, Trusted: trusted}
+	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), hc, logf)
+	if err := serveHTTP(ctx, *httpAddr, *httpPath, h, *timeout, logf); err != nil {
 		return fail("%v", err)
 	}
 	return 0
@@ -165,12 +269,18 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 
 // shutdownGrace is how long in-flight calls get to finish after SIGINT or
 // SIGTERM.
+// looksLikeAddr reports whether an argument that follows a bare --http is
+// meant as its address rather than being a stray argument.
+func looksLikeAddr(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "-") && !strings.ContainsAny(s, " /")
+}
+
 const shutdownGrace = 30 * time.Second
 
 // serveHTTP serves h on addr until ctx is cancelled, then shuts down
 // gracefully. callTimeout is the longest a call runs, which bounds how long a
 // response may take to be written.
-func serveHTTP(ctx context.Context, addr string, h http.Handler, callTimeout time.Duration, logf func(string, ...any)) error {
+func serveHTTP(ctx context.Context, addr, path string, h http.Handler, callTimeout time.Duration, logf func(string, ...any)) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -185,7 +295,7 @@ func serveHTTP(ctx context.Context, addr string, h http.Handler, callTimeout tim
 	}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
-	logf("listening on %s", ln.Addr())
+	logf("listening on http://%s%s", ln.Addr(), path)
 	select {
 	case err := <-done:
 		return err
@@ -203,22 +313,27 @@ func serveHTTP(ctx context.Context, addr string, h http.Handler, callTimeout tim
 const mcpUsage = `explorerepo mcp: serve the explore tool over the Model Context Protocol.
 
 usage: explorerepo mcp [options]                 stdio, for an MCP client that starts this command
-       explorerepo mcp --http ADDR [options]     Streamable HTTP at --path (default /mcp), stateless;
+       explorerepo mcp --http [ADDR] [options]   Streamable HTTP at --path (default /mcp), stateless;
                                                  GET /healthz answers ok. No authentication: run it behind
                                                  a gateway that provides it.
-  --http ADDR (or EXPLOREREPO_MCP_HTTP)  --path /mcp  --max-request BYTES (1M)
-  --disable-localhost-protection         accept any Host header on a loopback listener (reverse proxy)
+  --http [ADDR] (or EXPLOREREPO_MCP_HTTP)  ADDR is PORT, :PORT, HOST, HOST:PORT or [v6]:PORT;
+                              default 127.0.0.1:8080. --path /mcp  --max-request BYTES (1M)
+  --trusted-host HOST         with --auth auto on a loopback listener, also accept this Host header
+                              (repeatable or comma-separated; for a tunnel or reverse proxy)
+  --trust-any-host            with --auth auto, accept any Host header (--auth none never checks it)
 
 policy (set by the operator; callers cannot change it; HTTPS only, public hosts only):
   --auth none|auto            none (default): public repositories only. auto: send a credential from
                               the environment or netrc; needs --allow-host or --allow-repo
-  --allow-host HOST           only these hosts (repeatable or comma-separated)
-  --allow-repo PATTERN        only these repositories: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
+  --allow-host HOST           git hosts the explore tool may read (repeatable or comma-separated)
+  --allow-repo PATTERN        repositories the explore tool may read: github.com/o/r, github.com/o/*,
+                              gitlab.com/g/s/*
   --allow-private-network     also reach loopback, private and link-local addresses (off by default)
 resources:
   --cache-dir DIR | --no-cache   the cache lives in DIR/mcp-AUTH (default DIR: the cache directory)
   --max-memory BYTES (2G)   heap limit for the whole server; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)
   --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)
-env: EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  HTTPS tokens (see 'help repos')
+env: EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO
+     EXPLOREREPO_MCP_HTTP  EXPLOREREPO_MCP_TRUSTED_HOST  HTTPS tokens (see 'help repos')
 `

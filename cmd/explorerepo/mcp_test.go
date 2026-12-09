@@ -1,0 +1,54 @@
+package main
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestParseHTTPAddr(t *testing.T) {
+	good := map[string]string{
+		"":              "127.0.0.1:8080",
+		"true":          "127.0.0.1:8080",
+		"9000":          "127.0.0.1:9000",
+		":9000":         "127.0.0.1:9000",
+		"0.0.0.0":       "0.0.0.0:8080",
+		"example.org":   "example.org:8080",
+		"0.0.0.0:80":    "0.0.0.0:80",
+		"[::1]:9000":    "[::1]:9000",
+		"[::1]":         "[::1]:8080",
+		"localhost:":    "localhost:8080",
+		"localhost:123": "localhost:123",
+	}
+	for in, want := range good {
+		var f httpFlag
+		if err := f.Set(in); err != nil || f.addr != want {
+			t.Errorf("Set(%q) = %q, %v; want %q", in, f.addr, err, want)
+		}
+	}
+	for _, in := range []string{"host:abc", "70000", "a b", "host:99999999"} {
+		var f httpFlag
+		if err := f.Set(in); err == nil {
+			t.Errorf("Set(%q) accepted, got %q", in, f.addr)
+		}
+	}
+}
+
+func TestMCPHTTPFlagForms(t *testing.T) {
+	for _, args := range [][]string{
+		{"--http", "--bogus-flag"},
+		{"--http=:1", "--bogus-flag"},
+		{"--http", "9000", "--bogus-flag"},
+		{"--http", "--auth", "auto", "--bogus-flag"},
+	} {
+		var out, errb bytes.Buffer
+		// A bad later flag must be reported as a usage error, proving that the
+		// parser got past --http and its optional address.
+		if code := mcpCmd(args, &out, &errb); code != 2 || !bytes.Contains(errb.Bytes(), []byte("bogus-flag")) {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := mcpCmd([]string{"--http", "host:abc"}, &out, &errb); code != 2 {
+		t.Errorf("bad address: exit %d, stderr %q", code, errb.String())
+	}
+}

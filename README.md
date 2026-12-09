@@ -240,14 +240,23 @@ disabled, so a call never writes to the server's disk.
 **Streamable HTTP**, for hosted use:
 
 ```sh
-explorerepo mcp --http 127.0.0.1:8080          # POST /mcp, GET /healthz
+explorerepo mcp --http                          # 127.0.0.1:8080: POST /mcp, GET /healthz
+explorerepo mcp --http 9000                     # 127.0.0.1:9000
+explorerepo mcp --http 0.0.0.0:8080             # also PORT, :PORT, HOST, [::1]:PORT
 ```
+
+`--http` takes an optional address (or `$EXPLOREREPO_MCP_HTTP`): a missing host means 127.0.0.1 and a
+missing port means 8080. The URL is printed on start.
 
 The endpoint (`--path`, default `/mcp`) is stateless: it sets no `Mcp-Session-Id`, and each POST is
 self-contained, so any number of instances can sit behind a load balancer. There is no
 authentication or OAuth; run it behind a gateway that provides it. A reverse proxy on the same host
-that forwards its public `Host` header to a loopback listener needs
-`--disable-localhost-protection`. SIGINT and SIGTERM stop accepting requests and let running calls
+that forwards its public `Host` header to a loopback listener works as is with `--auth none`, which
+never checks the `Host` header: it serves public repositories only, so a DNS-rebinding page has nothing
+to steal. With `--auth auto` a loopback listener only accepts loopback `Host` headers; name the others
+with `--trusted-host HOST` (repeatable or comma-separated, `$EXPLOREREPO_MCP_TRUSTED_HOST`), or accept
+any with `--trust-any-host` (the old name `--disable-localhost-protection` still works). A rejected
+request gets a 403 that names the flag to pass. SIGINT and SIGTERM stop accepting requests and let running calls
 finish (up to 30 s).
 
 ### Policy
@@ -263,8 +272,9 @@ a caller cannot change it. The CLI's `--transport`, `EXPLOREREPO_AUTH` and confi
   https, so a renamed or transferred repository cannot step outside an allowlist.
 - An explicit port is refused unless it is 443 or the operator named that exact `host:port` in
   `--allow-host` or `--allow-repo`.
-- `--allow-host HOST` and `--allow-repo PATTERN` (repeatable, or comma-separated) restrict what can
-  be opened. Patterns match the host and path without `.git`: `github.com/owner/repo`,
+- `--allow-host HOST` and `--allow-repo PATTERN` (repeatable, or comma-separated) are the git
+  hosts and repositories the `explore` tool may read; they are unrelated to the `Host` header
+  of incoming requests (`--trusted-host`). Patterns match the host and path without `.git`: `github.com/owner/repo`,
   `github.com/owner/*` or `gitlab.com/group/sub/*` (a trailing `/*` matches everything below).
   Hosts compare case-insensitively; paths compare exactly, except on GitHub; folding is ASCII-only. With neither flag, any
   public host is allowed. If both are set, a repository must pass both.
@@ -285,6 +295,14 @@ explorerepo mcp --http :8080 --allow-host github.com,gitlab.com
 # one repository, or one organization
 explorerepo mcp --allow-repo github.com/octocat/Hello-World
 explorerepo mcp --allow-repo 'github.com/acme/*' --auth auto     # private repositories via GITHUB_TOKEN
+```
+
+### Behind a tunnel or reverse proxy
+
+```sh
+cloudflared tunnel --url http://127.0.0.1:8080     # prints https://NAME.trycloudflare.com
+explorerepo mcp --http                             # the MCP endpoint is https://NAME.trycloudflare.com/mcp
+# with --auth auto, also: --trusted-host NAME.trycloudflare.com
 ```
 
 ### Exit codes

@@ -189,7 +189,7 @@ Config file  (EXPLOREREPO_CONFIG, else explorerepo/config in the user config dir
 const helpMCP = `explorerepo mcp: the read-only shell as a Model Context Protocol server, for chat apps and agents without a shell.
 
   explorerepo mcp                       stdio; the MCP client starts it (add it as a server with command 'explorerepo', args ['mcp'])
-  explorerepo mcp --http ADDR           Streamable HTTP at --path (default /mcp), stateless, plus GET /healthz.
+  explorerepo mcp --http [ADDR]         Streamable HTTP at --path (default /mcp), stateless, plus GET /healthz.
                                         No authentication: put it behind a gateway that provides it.
 
 One tool, 'explore': repo (same specs as --repo, HTTPS hosts only), script (a shell script, as -c), optional rev.
@@ -199,8 +199,8 @@ Policy, set by the operator and not changeable by callers
   Transport is always HTTPS; local paths, file://, ssh and http are refused. Hosts resolving to loopback, private,
   link-local or other non-public addresses are refused at connect time (--allow-private-network lifts this).
   An explicit port is refused unless it is 443 or named exactly (host:port) in --allow-host/--allow-repo.
-  --allow-host HOST        only these hosts (repeatable or comma-separated)
-  --allow-repo PATTERN     only these repositories: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
+  --allow-host HOST        git hosts the explore tool may read (repeatable or comma-separated)
+  --allow-repo PATTERN     repositories the explore tool may read: github.com/o/r, github.com/o/*, gitlab.com/g/s/*
   --auth none|auto         none (default): public repositories only. auto: send EXPLOREREPO_TOKEN, GH_TOKEN/
                            GITHUB_TOKEN, GITLAB_TOKEN or netrc credentials to the host a call names, so it
                            needs --allow-host or --allow-repo. EXPLOREREPO_TOKEN and a netrc 'default'
@@ -213,8 +213,18 @@ Resources
   --max-memory BYTES (2G)   approximate heap limit; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)  --max-output BYTES (200K)
   --max-fetch BYTES (256M)  --max-files N (20000)  --max-request BYTES (1M)
-  --disable-localhost-protection   accept any Host header on a loopback listener (reverse proxy)
+HTTP address and Host header
+  --http [ADDR]            ADDR is PORT, :PORT, HOST, HOST:PORT or [v6]:PORT; bare --http listens on
+                           127.0.0.1:8080. The URL is printed on start.
+  --trusted-host HOST      with --auth auto on a loopback listener, also accept this Host header
+                           (repeatable or comma-separated). --auth none never checks the Host header,
+                           so tunnels and proxies work as they are.
+  --trust-any-host         with --auth auto, accept any Host header
+Behind a tunnel or reverse proxy
+  cloudflared tunnel --url http://127.0.0.1:8080     # in one terminal
+  explorerepo mcp --http                             # in another; the tunnel's URL + /mcp is the endpoint
 Env  EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  EXPLOREREPO_MCP_HTTP
+     EXPLOREREPO_MCP_TRUSTED_HOST
 Exit 0 on clean shutdown or --help; 2 usage error; 128 setup error (e.g. --auth auto without
      --allow-host or --allow-repo)
 `
