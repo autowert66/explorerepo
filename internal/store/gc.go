@@ -21,7 +21,11 @@ func (s *Store) housekeepingDue() bool {
 // segments older than MaxAge, stale refs and lapsed complete markers. Files
 // left over from the loose-object layout are removed within a time budget, or
 // entirely when full is set.
-func (s *Store) GC(full bool) error {
+func (s *Store) GC(full bool) error { return s.gc(full, 0) }
+
+// gc is GC except that segments written within grace are kept, and everything
+// newer than the oldest such segment with them.
+func (s *Store) gc(full bool, grace time.Duration) error {
 	if s.dir == "" {
 		return nil
 	}
@@ -44,7 +48,11 @@ func (s *Store) GC(full bool) error {
 		}
 		old := false
 		if fi, err := os.Stat(s.segPath(sg.gen, "dat")); err == nil {
-			old = time.Since(fi.ModTime()) > MaxAge
+			age := time.Since(fi.ModTime())
+			if age < grace {
+				break
+			}
+			old = age > MaxAge
 		}
 		if total <= s.diskMax && !old {
 			break
@@ -64,13 +72,13 @@ func (s *Store) GC(full bool) error {
 	unlock()
 
 	s.pruneRefs()
-	os.WriteFile(s.stampPath(), nil, 0o644)
+	stampErr := os.WriteFile(s.stampPath(), nil, 0o644)
 	deadline := time.Now().Add(legacyBudget)
 	if full {
 		deadline = time.Time{}
 	}
 	s.trimLegacy(deadline)
-	return nil
+	return stampErr
 }
 
 // removeDead deletes segment files no longer in the view: evicted data that

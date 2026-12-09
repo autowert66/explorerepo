@@ -37,6 +37,15 @@ const (
 	refsMaxAge     = 24 * time.Hour
 	housekeepEvery = 24 * time.Hour
 	legacyBudget   = 200 * time.Millisecond
+
+	// gcGrace protects recently written segments from the collection that
+	// Flush and Close run. A fetch in progress flushes in chunks and may still
+	// need the segment it just sealed, or one holding a delta base of a thin
+	// pack, so the cache may overshoot its limit by what was written within
+	// this window. An explicit GC call ignores it.
+	gcGrace = 10 * time.Minute
+	// gcBackoff is how long a failed collection started by Flush is not retried.
+	gcBackoff = 10 * time.Minute
 )
 
 type memEntry struct {
@@ -66,10 +75,12 @@ type Store struct {
 
 	segMax   int64
 	diskMax  int64
-	segs     []*segment  // ascending gen; the last may be active
-	maxGen   uint32      // highest generation seen on disk
-	minValid uint32      // oldest generation with no evicted segment after it
-	gcBusy   atomic.Bool // a maybeGC is running
+	segs     []*segment    // ascending gen; the last may be active
+	maxGen   uint32        // highest generation seen on disk
+	minValid uint32        // oldest generation with no evicted segment after it
+	grace    time.Duration // sealed segments written within this are not evicted by Flush or Close
+	gcBusy   atomic.Bool   // a maybeGC is running
+	gcRetry  atomic.Int64  // unix nanos before which a failed maybeGC is not retried
 	closed   atomic.Bool
 	pending  map[object.OID]memEntry
 	pendSize int64
@@ -130,7 +141,7 @@ func Open(dir string, memMax int64) (*Store, error) {
 	}
 	s := &Store{dir: dir, lru: list.New(), items: map[object.OID]*list.Element{}, max: memMax,
 		complete: map[object.OID]bool{}, segMax: defaultSegMax, diskMax: DefaultMaxBytes,
-		pending: map[object.OID]memEntry{}}
+		pending: map[object.OID]memEntry{}, grace: gcGrace}
 	if dir == "" {
 		return s, nil
 	}
@@ -463,7 +474,6 @@ func (s *Store) Put(oid object.OID, t object.Type, data []byte) error {
 	}
 	err := s.flushLocked()
 	s.mu.Unlock()
-	s.maybeGC()
 	return err
 }
 
@@ -495,8 +505,13 @@ func (s *Store) maybeGC() {
 	}
 	evictable := len(s.segs) > 0 && s.segs[0].idx != nil
 	s.mu.Unlock()
+	if time.Now().UnixNano() < s.gcRetry.Load() {
+		return
+	}
 	if total > s.diskMax && evictable || s.housekeepingDue() {
-		s.GC(false)
+		if s.gc(false, s.grace) != nil {
+			s.gcRetry.Store(time.Now().Add(gcBackoff).UnixNano())
+		}
 	}
 }
 
@@ -637,7 +652,7 @@ func (s *Store) Close() error {
 	}
 	s.mu.Unlock()
 	if total > s.diskMax || s.housekeepingDue() {
-		if e := s.GC(false); err == nil {
+		if e := s.gc(false, s.grace); err == nil {
 			err = e
 		}
 	} else {

@@ -114,6 +114,7 @@ func TestEvictionOldestFirst(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openT(t, dir, 1<<10)
 	s.segMax = 4 << 10
+	s.grace = 0
 	s.SetMaxBytes(16 << 10)
 	for i := 0; i < 60; i++ {
 		oid, d := blob(i, 1000)
@@ -346,6 +347,7 @@ func TestOpenStoreStaysBounded(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openT(t, dir, 1<<20)
 	s.segMax = 4 << 10
+	s.grace = 0
 	s.SetMaxBytes(16 << 10)
 	rng := rand.New(rand.NewPCG(1, 2))
 	for i := 0; i < 200; i++ {
@@ -370,6 +372,7 @@ func TestGetDuringGC(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openT(t, dir, 1<<10) // tiny memory LRU: reads go to disk
 	s.segMax = 4 << 10
+	s.grace = 0
 	s.SetMaxBytes(16 << 10)
 	var wg sync.WaitGroup
 	for w := 0; w < 4; w++ {
@@ -394,4 +397,33 @@ func TestGetDuringGC(t *testing.T) {
 		}(w)
 	}
 	wg.Wait()
+}
+
+func TestRecentSegmentsSurviveFlushGC(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openT(t, dir, 1<<10)
+	s.segMax = 4 << 10
+	s.SetMaxBytes(8 << 10)
+	var oids []object.OID
+	for i := 0; i < 40; i++ {
+		d := []byte(fmt.Sprintf("%d-%s", i, bytes.Repeat([]byte("y"), 1000)))
+		oid := object.Hash(object.Blob, d)
+		oids = append(oids, oid)
+		s.Put(oid, object.Blob, d)
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, o := range oids {
+		if _, _, ok := s.Get(o); !ok {
+			t.Fatalf("recently written object %s was evicted within the grace window", o)
+		}
+	}
+	// An explicit GC ignores the window and enforces the limit.
+	if err := s.GC(false); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.Bytes > 8<<10+4<<10 {
+		t.Fatalf("explicit GC left %d bytes", st.Bytes)
+	}
 }
