@@ -207,8 +207,10 @@ Policy, set by the operator and not changeable by callers
                            entry go to every allowed host: prefer per-host variables and one host.
                            The git credential helper is never used.
 Resources
-  --cache-dir DIR | --no-cache   default: the cache directory plus /mcp-AUTH
-  --max-memory BYTES (2G)   heap limit; the newest running call is cancelled above it
+  --cache-dir DIR | --no-cache   the cache lives in DIR/mcp-AUTH (default DIR: the cache directory).
+                           --no-cache is a 64 MiB in-memory store shared by concurrent calls: large
+                           repositories or objects may fail, so use a disk cache for hosted use.
+  --max-memory BYTES (2G)   approximate heap limit; the newest running call is cancelled above it
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)  --max-output BYTES (200K)
   --max-fetch BYTES (256M)  --max-files N (20000)  --max-request BYTES (1M)
   --disable-localhost-protection   accept any Host header on a loopback listener (reverse proxy)

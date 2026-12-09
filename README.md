@@ -290,13 +290,16 @@ explorerepo mcp --allow-repo 'github.com/acme/*' --auth auto     # private repos
 ### Resources
 
 All calls share one HTTP client with keep-alive connections and one object store.
-`--cache-dir DIR` (default: the cache directory plus `/mcp-AUTH`; bounded by `EXPLOREREPO_CACHE_MAX`) or
-`--no-cache` for memory only. Resolved refs are reused for `--refs-ttl` (30s), so a run of calls
+`--cache-dir DIR` (the cache lives in `DIR/mcp-AUTH`, so public and credentialed servers never share one;
+DIR defaults to the cache directory; bounded by `EXPLOREREPO_CACHE_MAX`) or
+`--no-cache` for memory only. The memory-only store is 64 MiB and shared by concurrent calls, so large
+repositories or objects may fail; use a disk cache for hosted use. Resolved refs are reused for `--refs-ttl` (30s), so a run of calls
 does not list them each time. At most `--max-concurrent` (8) calls run at once and the rest wait; each call
 has `--timeout` (60s, queue time included), `--max-output` (200K), `--max-fetch` (256M) and
 `--max-files` (20000) limits, as on the command line. `--max-request` (1M) bounds a request body.
 `--max-memory` (2G) bounds the whole server's heap: above it the newest running call is cancelled
-with a "memory limit exceeded" tool error. The check runs every 50 ms, so the bound is approximate.
+with a "memory limit exceeded" tool error. The check runs every 50 ms, so the bound is approximate:
+it cancels the newest call, not necessarily the one using the most.
 A panic in one call becomes a tool error and does not stop the server. Inside a call, `help`
 describes only what the server offers.
 
