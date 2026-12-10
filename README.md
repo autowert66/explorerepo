@@ -243,6 +243,7 @@ disabled, so a call never writes to the server's disk.
 explorerepo mcp --http                          # 127.0.0.1:8080: POST /mcp, GET /healthz
 explorerepo mcp --http 9000                     # 127.0.0.1:9000
 explorerepo mcp --http 0.0.0.0:8080             # also PORT, :PORT, HOST, [::1]:PORT
+explorerepo mcp --http --allow-origin http://localhost:5173   # a web app on another origin
 ```
 
 `--http` takes an optional address (or `$EXPLOREREPO_MCP_HTTP`): a missing host means 127.0.0.1 and a
@@ -258,6 +259,15 @@ with `--trusted-host HOST` (repeatable or comma-separated, `$EXPLOREREPO_MCP_TRU
 any with `--trust-any-host` (the old name `--disable-localhost-protection` still works). A rejected
 request gets a 403 that names the flag to pass. SIGINT and SIGTERM stop accepting requests and let running calls
 finish (up to 30 s).
+
+`--allow-origin ORIGIN` (repeatable or comma-separated, `$EXPLOREREPO_MCP_ALLOW_ORIGIN`, `*` for any)
+opens the endpoint to a page on another origin, for a web client that calls it from the browser. It
+answers the preflight for POST, the only method the endpoint serves, sends
+`Access-Control-Allow-Origin`, and refuses a request that carries any other `Origin`, naming it in
+the server log. Nothing is allowed by default, so only a browser needs it. With `--auth auto` an
+allowed page can spend the server's credential on the repositories the allowlist names, so list only
+origins you control; `*` is refused there, because it would hand the credential to any page on the
+web.
 
 ### Policy
 
@@ -319,7 +329,8 @@ docker run --rm -p 8080:8080 ghcr.io/autowert66/explorerepo mcp --http 0.0.0.0:8
 `explorerepo` is the image's entrypoint, so arguments replace the default command and flags pass
 through unchanged; with none, it listens on `$PORT`, the variable Render, Railway, Koyeb and Cloud Run
 set, and on 8080 when that is unset. As above, the endpoint has no authentication: host it where that
-is acceptable, or put a gateway in front.
+is acceptable, or put a gateway in front. A web client on another origin also needs
+`--allow-origin`; without it the browser cannot read the answers.
 
 Render also builds the repository itself, without Docker: **New → Web Service → Public Git
 Repository**, language Go, build command

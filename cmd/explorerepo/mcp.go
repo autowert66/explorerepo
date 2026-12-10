@@ -33,6 +33,7 @@ const (
 	envMCPAuth      = "EXPLOREREPO_MCP_AUTH"
 	envMCPAllowHost = "EXPLOREREPO_MCP_ALLOW_HOST"
 	envMCPAllowRepo = "EXPLOREREPO_MCP_ALLOW_REPO"
+	envMCPOrigin    = "EXPLOREREPO_MCP_ALLOW_ORIGIN"
 	envMCPHTTP      = "EXPLOREREPO_MCP_HTTP"
 	envMCPTrusted   = "EXPLOREREPO_MCP_TRUSTED_HOST"
 )
@@ -146,6 +147,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		trustedHosts listFlag
 		allowHosts   listFlag
 		allowRepos   listFlag
+		allowOrigins listFlag
 	)
 	fl.Var(&refsTTL, "refs-ttl", "how long resolved refs are reused")
 	fl.Var(&timeout, "timeout", "time limit per call")
@@ -158,6 +160,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	fl.Var(&allowHosts, "allow-host", "git host the explore tool may read (repeatable)")
 	fl.Var(&allowRepos, "allow-repo", "repository pattern the explore tool may read (repeatable)")
 	fl.Var(&trustedHosts, "trusted-host", "Host header to accept (repeatable)")
+	fl.Var(&allowOrigins, "allow-origin", "browser origin allowed to call the endpoint (repeatable)")
 	fl.Var(&httpOpt, "http", "serve Streamable HTTP, optionally on ADDR, instead of stdio")
 	var envErr error
 	if v := os.Getenv(envMCPHTTP); v != "" {
@@ -194,7 +197,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		var bad string
 		fl.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "trusted-host", "trust-any-host", "disable-localhost-protection", "path", "max-request":
+			case "trusted-host", "trust-any-host", "disable-localhost-protection", "path", "max-request", "allow-origin":
 				bad = f.Name
 			}
 		})
@@ -277,12 +280,20 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	if !strings.HasPrefix(*httpPath, "/") || *httpPath == "/healthz" {
 		return fail("--path must start with / and differ from /healthz")
 	}
+	origins := append(policy.SplitList([]string{os.Getenv(envMCPOrigin)}), policy.SplitList(allowOrigins)...)
+	cors, err := mcpserver.NewCORS(origins)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if auth == config.Auto && cors.Any() {
+		return fail("--allow-origin '*' with --auth auto would let any page on the web read private repositories with the server's credential; name the origins instead")
+	}
 	// Without credentials there is nothing a rebinding page could steal from a
 	// server that reads only public repositories, so the Host check is for
 	// --auth auto alone.
 	hc := mcpserver.HostCheck{Enforce: auth != config.None && !*trustAny && !*oldTrustAny, Trusted: trusted}
-	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), hc, logf)
-	if err := serveHTTP(ctx, *httpAddr, *httpPath, h, time.Duration(timeout), logf, func() int {
+	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), hc, cors, logf)
+	if err := serveHTTPFn(ctx, *httpAddr, *httpPath, h, time.Duration(timeout), logf, func() int {
 		stop() // a second signal now ends the process at once
 		n := srv.Running()
 		srv.Shutdown()
@@ -332,6 +343,10 @@ func looksLikeAddr(s string) bool {
 }
 
 const shutdownGrace = 30 * time.Second
+
+// serveHTTPFn is serveHTTP, with a seam a test uses to capture the handler
+// without opening a socket.
+var serveHTTPFn = serveHTTP
 
 // serveHTTP serves h on addr until ctx is cancelled, then shuts down
 // gracefully. callTimeout is the longest a call runs, which bounds how long a
@@ -385,6 +400,9 @@ usage: explorerepo mcp [options]                 stdio, for an MCP client that s
   --trusted-host HOST         with --auth auto on a loopback listener, also accept this Host header
                               (repeatable or comma-separated; for a tunnel or reverse proxy)
   --trust-any-host            with --auth auto, accept any Host header (--auth none never checks it)
+  --allow-origin ORIGIN       browser origin allowed to call the endpoint, e.g. https://app.example.com
+                              (repeatable or comma-separated; * any, not with --auth auto;
+                              off by default)
 
 policy (set by the operator; callers cannot change it; HTTPS only, public hosts only):
   --auth none|auto            none (default): public repositories only. auto: send a credential from
@@ -399,5 +417,6 @@ resources:
   --refs-ttl DUR (30s)  --max-concurrent N (8)  --timeout DUR (60s)
   --max-output BYTES (200K)  --max-fetch BYTES (256M)  --max-files N (20000)
 env: EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO
-     EXPLOREREPO_MCP_HTTP  EXPLOREREPO_MCP_TRUSTED_HOST  HTTPS tokens (see 'help repos')
+     EXPLOREREPO_MCP_HTTP  EXPLOREREPO_MCP_TRUSTED_HOST  EXPLOREREPO_MCP_ALLOW_ORIGIN
+     HTTPS tokens (see 'help repos')
 `

@@ -220,11 +220,16 @@ HTTP address and Host header
                            (repeatable or comma-separated). --auth none never checks the Host header,
                            so tunnels and proxies work as they are.
   --trust-any-host         with --auth auto, accept any Host header
+  --allow-origin ORIGIN    browser origin allowed to call the endpoint, e.g. https://app.example.com
+                           (repeatable or comma-separated). Off by default: a page on another
+                           origin cannot read answers. '*' accepts any origin, and is refused
+                           with --auth auto, where it would let any page spend the server's
+                           credential on the allowed repositories.
 Behind a tunnel or reverse proxy
   cloudflared tunnel --url http://127.0.0.1:8080     # in one terminal
   explorerepo mcp --http                             # in another; the tunnel's URL + /mcp is the endpoint
 Env  EXPLOREREPO_MCP_AUTH  EXPLOREREPO_MCP_ALLOW_HOST  EXPLOREREPO_MCP_ALLOW_REPO  EXPLOREREPO_MCP_HTTP
-     EXPLOREREPO_MCP_TRUSTED_HOST
+     EXPLOREREPO_MCP_TRUSTED_HOST  EXPLOREREPO_MCP_ALLOW_ORIGIN
 Exit 0 on clean shutdown or --help; 2 usage error; 128 setup error (e.g. --auth auto without
      --allow-host or --allow-repo)
 `

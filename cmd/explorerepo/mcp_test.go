@@ -2,7 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseHTTPAddr(t *testing.T) {
@@ -46,6 +51,7 @@ func TestMCPUsageErrors(t *testing.T) {
 		{[]string{"--max-memory", "lots"}, "want a size like 512M or 2G"},
 		{[]string{"--trusted-host", "x.example"}, "flag --trusted-host only applies with --http"},
 		{[]string{"--path", "/x"}, "flag --path only applies with --http"},
+		{[]string{"--allow-origin", "https://app.example.com"}, "flag --allow-origin only applies with --http"},
 	} {
 		var out, errb bytes.Buffer
 		code := mcpCmd(tc.args, &out, &errb)
@@ -73,5 +79,73 @@ func TestMCPHTTPFlagForms(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := mcpCmd([]string{"--http", "host:abc"}, &out, &errb); code != 2 {
 		t.Errorf("bad address: exit %d, stderr %q", code, errb.String())
+	}
+}
+
+// TestMCPAllowOrigin checks the flag's two failure modes before the server
+// starts: it needs --http, and its value must be an origin.
+func TestMCPAllowOrigin(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := mcpCmd([]string{"--allow-origin", "https://app.example.com"}, &out, &errb); code != 2 ||
+		!bytes.Contains(errb.Bytes(), []byte("only applies with --http")) {
+		t.Errorf("without --http: exit %d, stderr %q", code, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := mcpCmd([]string{"--http", "127.0.0.1:0", "--no-cache", "--allow-origin", "app.example.com"}, &out, &errb); code != 128 ||
+		!bytes.Contains(errb.Bytes(), []byte("invalid origin")) {
+		t.Errorf("bad origin: exit %d, stderr %q", code, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	// Any origin plus the server's own credential would let any page on the
+	// web read the private repositories it can reach.
+	args := []string{"--http", "127.0.0.1:0", "--no-cache", "--auth", "auto",
+		"--allow-repo", "github.com/o/r", "--allow-origin", "*"}
+	if code := mcpCmd(args, &out, &errb); code != 128 ||
+		!bytes.Contains(errb.Bytes(), []byte("--allow-origin '*'")) {
+		t.Errorf("wildcard with --auth auto: exit %d, stderr %q", code, errb.String())
+	}
+}
+
+// TestMCPAllowOriginServes goes through mcpCmd, so it covers the whole wiring:
+// the environment variable, NewCORS and the handler it hands to the HTTP
+// server. A regression that dropped any of those would leave every other test
+// passing. The requests run inside the seam, while mcpCmd still holds the
+// server's cache open.
+func TestMCPAllowOriginServes(t *testing.T) {
+	t.Setenv("EXPLOREREPO_MCP_ALLOW_ORIGIN", "https://app.example.com")
+	type answer struct {
+		status int
+		acao   string
+	}
+	var got []answer
+	old := serveHTTPFn
+	serveHTTPFn = func(_ context.Context, _, _ string, handler http.Handler, _ time.Duration, _ func(string, ...any), _ func() int) error {
+		for _, origin := range []string{"https://app.example.com", "https://other.example"} {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			got = append(got, answer{rec.Code, rec.Header().Get("Access-Control-Allow-Origin")})
+		}
+		return nil
+	}
+	t.Cleanup(func() { serveHTTPFn = old })
+
+	var out, errb bytes.Buffer
+	if code := mcpCmd([]string{"--http", "127.0.0.1:0", "--no-cache"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if len(got) != 2 {
+		t.Fatalf("handler served %d requests, want 2", len(got))
+	}
+	if a := got[0]; a.status != 200 || a.acao != "https://app.example.com" {
+		t.Errorf("configured origin: %d, allow-origin %q", a.status, a.acao)
+	}
+	if a := got[1]; a.status != http.StatusForbidden {
+		t.Errorf("unlisted origin: %d, want 403", a.status)
 	}
 }

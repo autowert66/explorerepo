@@ -62,9 +62,9 @@ func boolPtr(b bool) *bool { return &b }
 // Handler serves the protocol over Streamable HTTP at path, statelessly: no
 // session is kept between requests, so any number of server processes can sit
 // behind a load balancer. It also answers GET /healthz. maxBody bounds a
-// request body. hc decides which Host headers are accepted; rejections are
-// reported through logf.
-func Handler(srv *mcp.Server, path string, maxBody int64, hc HostCheck, logf func(string, ...any)) http.Handler {
+// request body. hc decides which Host headers are accepted and cors which
+// browser origins may read the answers; rejections are reported through logf.
+func Handler(srv *mcp.Server, path string, maxBody int64, hc HostCheck, cors CORS, logf func(string, ...any)) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
@@ -74,7 +74,7 @@ func Handler(srv *mcp.Server, path string, maxBody int64, hc HostCheck, logf fun
 		DisableLocalhostProtection: true,
 	})
 	mux := http.NewServeMux()
-	mux.Handle(path, hc.wrap(h, logf))
+	mux.Handle(path, hc.wrap(cors.wrap(h, logf), logf))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok"))
