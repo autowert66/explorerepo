@@ -178,10 +178,13 @@ func (c CORS) wrap(next http.Handler, logf func(string, ...any)) http.Handler {
 		// must be allowed to read it.
 		h.Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-			// POST is the only method a stateless endpoint serves; advertising
-			// GET or DELETE would contradict the 405 it answers them with.
-			h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID")
+			// POST carries a call, and GET and DELETE are answered with 405:
+			// the spec's own "this endpoint offers no stream, and can keep no
+			// session". Listing them lets a browser see that answer.
+			h.Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
+			// Mcp-Method and Mcp-Name are required on a POST of the current
+			// protocol revision; without them a browser call never leaves.
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID")
 			h.Set("Access-Control-Max-Age", "600")
 			h.Add("Vary", "Access-Control-Request-Method")
 			h.Add("Vary", "Access-Control-Request-Headers")

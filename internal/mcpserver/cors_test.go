@@ -136,10 +136,10 @@ func TestCORSHeaders(t *testing.T) {
 		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
 			t.Errorf("allow-origin = %q", got)
 		}
-		if got := resp.Header.Get("Access-Control-Allow-Methods"); got != "POST, OPTIONS" {
-			t.Errorf("allow-methods = %q, want only the methods the endpoint serves", got)
+		if got := resp.Header.Get("Access-Control-Allow-Methods"); got != "POST, GET, DELETE, OPTIONS" {
+			t.Errorf("allow-methods = %q", got)
 		}
-		for _, want := range []string{"Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Authorization"} {
+		for _, want := range []string{"Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name", "Authorization"} {
 			if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(got, want) {
 				t.Errorf("allow-headers = %q, lacks %s", got, want)
 			}
@@ -271,7 +271,7 @@ func TestCORSEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := Handler(newServer(t, openPolicy(t, spec), true, nil).MCP("test"), "/mcp", 1<<20, HostCheck{}, cors, nil)
+	h := Handler(newServer(t, openPolicy(t, spec), true, nil).MCP("test"), HandlerOptions{Path: "/mcp", MaxBody: 1 << 20, CORS: cors})
 	web := httptest.NewServer(h)
 	defer web.Close()
 
@@ -284,9 +284,8 @@ func TestCORSEndToEnd(t *testing.T) {
 		t.Fatalf("preflight: %d %v", pre.StatusCode, pre.Header)
 	}
 
-	// A plain OPTIONS is not a preflight: it reaches the stateless endpoint,
-	// which answers 405 with Allow: POST. The preflight above must not
-	// advertise more than that.
+	// A plain OPTIONS is not a preflight: it reaches the endpoint, which
+	// answers 405 with Allow: POST.
 	plain := doRequest(t, "OPTIONS", web.URL+"/mcp", map[string]string{"Origin": "https://app.example.com"})
 	if plain.StatusCode != http.StatusMethodNotAllowed || plain.Header.Get("Allow") != "POST" {
 		t.Errorf("plain OPTIONS: %d, Allow %q", plain.StatusCode, plain.Header.Get("Allow"))
@@ -317,6 +316,29 @@ func TestCORSEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "alpha v2") {
 		t.Errorf("call did not reach the repository: %s", b)
+	}
+
+	// The same call as a client of the current revision sends it: no
+	// initialize, protocol version and method in HTTP headers.
+	modern := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"explore","arguments":{"repo":"` + spec + `","script":"cat a/a.txt"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	req, err = http.NewRequest("POST", web.URL+"/mcp", strings.NewReader(modern))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://app.example.com")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", "explore")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ = io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "alpha v2") {
+		t.Errorf("current-revision call: %d %s", resp.StatusCode, b)
 	}
 
 	// The same call from an origin the operator did not name is refused.
