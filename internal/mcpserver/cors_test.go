@@ -113,9 +113,12 @@ func TestCORSHeaders(t *testing.T) {
 	})
 
 	t.Run("the echo is the header", func(t *testing.T) {
-		// Echoing the browser's own serialization is what makes the byte
-		// comparison in the browser succeed.
 		resp := doRequest(t, "POST", web.URL, map[string]string{"Origin": "https://APP.example.com"})
+		// A 403 also echoes a parseable origin, so the status is part of the
+		// claim: the request was allowed, not merely answered.
+		if resp.StatusCode != 200 {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
 		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://APP.example.com" {
 			t.Errorf("allow-origin = %q", got)
 		}
@@ -236,6 +239,9 @@ func TestCORSIPv4Mapped(t *testing.T) {
 	}
 	web := corsServer(t, c, nil)
 	resp := doRequest(t, "POST", web.URL, map[string]string{"Origin": origin})
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
 	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
 		t.Errorf("allow-origin = %q, want the origin as sent", got)
 	}
