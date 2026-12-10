@@ -148,6 +148,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		allowHosts   listFlag
 		allowRepos   listFlag
 		allowOrigins listFlag
+		noSessionID  = fl.Bool("no-session-id", false, "do not answer initialize with a session id")
 	)
 	fl.Var(&refsTTL, "refs-ttl", "how long resolved refs are reused")
 	fl.Var(&timeout, "timeout", "time limit per call")
@@ -197,7 +198,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		var bad string
 		fl.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "trusted-host", "trust-any-host", "disable-localhost-protection", "path", "max-request", "allow-origin":
+			case "trusted-host", "trust-any-host", "disable-localhost-protection", "path", "max-request", "allow-origin", "no-session-id":
 				bad = f.Name
 			}
 		})
@@ -292,7 +293,10 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	// server that reads only public repositories, so the Host check is for
 	// --auth auto alone.
 	hc := mcpserver.HostCheck{Enforce: auth != config.None && !*trustAny && !*oldTrustAny, Trusted: trusted}
-	h := mcpserver.Handler(server, *httpPath, int64(maxRequest), hc, cors, logf)
+	h := mcpserver.Handler(server, mcpserver.HandlerOptions{
+		Path: *httpPath, MaxBody: int64(maxRequest), Host: hc, CORS: cors,
+		SessionID: !*noSessionID, Logf: logf,
+	})
 	if err := serveHTTPFn(ctx, *httpAddr, *httpPath, h, time.Duration(timeout), logf, func() int {
 		stop() // a second signal now ends the process at once
 		n := srv.Running()

@@ -226,7 +226,7 @@ func TestMemoryWatchdogCancelsARunawayCall(t *testing.T) {
 
 func TestStatelessHTTP(t *testing.T) {
 	spec := gitHTTPServer(t, testutil.NewFixture(t).Bare)
-	h := Handler(newServer(t, openPolicy(t, spec), true, nil).MCP("test"), "/mcp", 4096, HostCheck{Enforce: true}, CORS{}, nil)
+	h := Handler(newServer(t, openPolicy(t, spec), true, nil).MCP("test"), HandlerOptions{Path: "/mcp", MaxBody: 4096, Host: HostCheck{Enforce: true}})
 	web := httptest.NewServer(h)
 	defer web.Close()
 

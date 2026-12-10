@@ -59,22 +59,40 @@ func (s *Server) MCP(version string) *mcp.Server {
 
 func boolPtr(b bool) *bool { return &b }
 
-// Handler serves the protocol over Streamable HTTP at path, statelessly: no
+// HandlerOptions configures Handler.
+type HandlerOptions struct {
+	// Path is where the MCP endpoint listens; GET /healthz is always served.
+	Path string
+	// MaxBody bounds a request body.
+	MaxBody int64
+	// Host decides which Host headers are accepted.
+	Host HostCheck
+	// CORS decides which browser origins may read the answers.
+	CORS CORS
+	// SessionID mints a session id on initialize, for clients that require
+	// one. Nothing is stored, so any instance can serve any id.
+	SessionID bool
+	// Logf reports policy refusals; nil is silent.
+	Logf func(string, ...any)
+}
+
+// Handler serves the protocol over Streamable HTTP at o.Path, statelessly: no
 // session is kept between requests, so any number of server processes can sit
-// behind a load balancer. It also answers GET /healthz. maxBody bounds a
-// request body. hc decides which Host headers are accepted and cors which
-// browser origins may read the answers; rejections are reported through logf.
-func Handler(srv *mcp.Server, path string, maxBody int64, hc HostCheck, cors CORS, logf func(string, ...any)) http.Handler {
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+// behind a load balancer. It also answers GET /healthz.
+func Handler(srv *mcp.Server, o HandlerOptions) http.Handler {
+	var h http.Handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
-		MaxRequestBodyBytes: maxBody,
+		MaxRequestBodyBytes: o.MaxBody,
 		// The SDK's own Host check has no way to name extra hosts or to
-		// explain a refusal, so hc does it instead.
+		// explain a refusal, so o.Host does it instead.
 		DisableLocalhostProtection: true,
 	})
+	if o.SessionID {
+		h = sessionID(h, o.MaxBody)
+	}
 	mux := http.NewServeMux()
-	mux.Handle(path, hc.wrap(cors.wrap(h, logf), logf))
+	mux.Handle(o.Path, o.Host.wrap(o.CORS.wrap(h, o.Logf), o.Logf))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok"))
