@@ -52,6 +52,7 @@ func TestMCPUsageErrors(t *testing.T) {
 		{[]string{"--trusted-host", "x.example"}, "flag --trusted-host only applies with --http"},
 		{[]string{"--path", "/x"}, "flag --path only applies with --http"},
 		{[]string{"--allow-origin", "https://app.example.com"}, "flag --allow-origin only applies with --http"},
+		{[]string{"--no-session-id"}, "flag --no-session-id only applies with --http"},
 	} {
 		var out, errb bytes.Buffer
 		code := mcpCmd(tc.args, &out, &errb)
@@ -147,5 +148,38 @@ func TestMCPAllowOriginServes(t *testing.T) {
 	}
 	if a := got[1]; a.status != http.StatusForbidden {
 		t.Errorf("unlisted origin: %d, want 403", a.status)
+	}
+}
+
+// TestMCPSessionIDWiring covers the flag: the handler mcpCmd builds answers
+// initialize with a session id, unless --no-session-id is given.
+func TestMCPSessionIDWiring(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--http", "127.0.0.1:0", "--no-cache"}, true},
+		{[]string{"--http", "127.0.0.1:0", "--no-cache", "--no-session-id"}, false},
+	} {
+		var got string
+		old := serveHTTPFn
+		serveHTTPFn = func(_ context.Context, _, _ string, handler http.Handler, _ time.Duration, _ func(string, ...any), _ func() int) error {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			got = rec.Header().Get("Mcp-Session-Id")
+			return nil
+		}
+		var out, errb bytes.Buffer
+		code := mcpCmd(tc.args, &out, &errb)
+		serveHTTPFn = old
+		if code != 0 {
+			t.Fatalf("%v: exit %d, stderr %q", tc.args, code, errb.String())
+		}
+		if (got != "") != tc.want {
+			t.Errorf("%v: session id %q, want present=%v", tc.args, got, tc.want)
+		}
 	}
 }

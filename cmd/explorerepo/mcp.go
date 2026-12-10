@@ -407,6 +407,8 @@ usage: explorerepo mcp [options]                 stdio, for an MCP client that s
   --allow-origin ORIGIN       browser origin allowed to call the endpoint, e.g. https://app.example.com
                               (repeatable or comma-separated; * any, not with --auth auto;
                               off by default)
+  --no-session-id             do not answer initialize with a session id (sent otherwise; never
+                              checked, no state is kept)
 
 policy (set by the operator; callers cannot change it; HTTPS only, public hosts only):
   --auth none|auto            none (default): public repositories only. auto: send a credential from

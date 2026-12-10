@@ -220,6 +220,9 @@ HTTP address and Host header
                            (repeatable or comma-separated). --auth none never checks the Host header,
                            so tunnels and proxies work as they are.
   --trust-any-host         with --auth auto, accept any Host header
+  --no-session-id          do not answer initialize with a Mcp-Session-Id. The id is sent
+                           otherwise, for clients that require one; it is never checked and no
+                           state is kept, so any instance can serve any id.
   --allow-origin ORIGIN    browser origin allowed to call the endpoint, e.g. https://app.example.com
                            (repeatable or comma-separated). Off by default: a page on another
                            origin cannot read answers. '*' accepts any origin, and is refused

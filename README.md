@@ -213,10 +213,10 @@ subtree.
 
 ## MCP server
 
-The command line suits coding agents, which have a shell and can run `explorerepo` directly. MCP
-suits chat apps and agents without one: `explorerepo mcp` serves the same read-only shell as a
-single [Model Context Protocol](https://modelcontextprotocol.io) tool, in the same binary, with no
-other dependency (it never runs `ssh` or `git`).
+The command line suits coding agents, which have a shell. MCP suits chat apps and agents without one:
+`explorerepo mcp` serves the same read-only shell as a single
+[Model Context Protocol](https://modelcontextprotocol.io) tool, in the same binary, with no other
+dependency (it never runs `ssh` or `git`).
 
 The tool is called `explore` and takes `repo` (the same `SPEC` forms as `--repo`, for HTTPS hosts),
 `script` (a shell script, like `-c`) and optionally `rev`. Its description lists the commands and how
@@ -225,7 +225,7 @@ stderr under a `--- stderr ---` line, then `[exit N]` when the status is not 0; 
 cannot be opened (bad spec, refused by policy, not found) is reported as a tool error. `pull` is
 disabled, so a call never writes to the server's disk.
 
-**stdio**, for Claude Desktop, Claude Code and other clients that start the server themselves:
+**stdio**, for clients that start the server themselves:
 
 ```json
 {
@@ -240,125 +240,16 @@ disabled, so a call never writes to the server's disk.
 **Streamable HTTP**, for hosted use:
 
 ```sh
-explorerepo mcp --http                          # 127.0.0.1:8080: POST /mcp, GET /healthz
-explorerepo mcp --http 9000                     # 127.0.0.1:9000
-explorerepo mcp --http 0.0.0.0:8080             # also PORT, :PORT, HOST, [::1]:PORT
-explorerepo mcp --http --allow-origin http://localhost:5173   # a web app on another origin
+explorerepo mcp --http                                        # 127.0.0.1:8080, GET /healthz answers ok
+explorerepo mcp --http 0.0.0.0:8080 --allow-host github.com
+explorerepo mcp --http --allow-origin https://app.example.com  # a web client on another origin
 ```
 
-`--http` takes an optional address (or `$EXPLOREREPO_MCP_HTTP`): a missing host means 127.0.0.1 and a
-missing port means 8080. The URL is printed on start.
+`--http` takes an optional address, or `$EXPLOREREPO_MCP_HTTP`. There is no authentication: put it
+behind a gateway that provides one, or host it where that is acceptable.
 
-The endpoint (`--path`, default `/mcp`) is stateless: it sets no `Mcp-Session-Id`, and each POST is
-self-contained, so any number of instances can sit behind a load balancer. There is no
-authentication or OAuth; run it behind a gateway that provides it. A reverse proxy on the same host
-that forwards its public `Host` header to a loopback listener works as is with `--auth none`, which
-never checks the `Host` header: it serves public repositories only, so a DNS-rebinding page has nothing
-to steal. With `--auth auto` a loopback listener only accepts loopback `Host` headers; name the others
-with `--trusted-host HOST` (repeatable or comma-separated, `$EXPLOREREPO_MCP_TRUSTED_HOST`), or accept
-any with `--trust-any-host` (the old name `--disable-localhost-protection` still works). A rejected
-request gets a 403 that names the flag to pass. SIGINT and SIGTERM stop accepting requests and let running calls
-finish (up to 30 s).
-
-`--allow-origin ORIGIN` (repeatable or comma-separated, `$EXPLOREREPO_MCP_ALLOW_ORIGIN`, `*` for any)
-opens the endpoint to a page on another origin, for a web client that calls it from the browser. It
-answers the preflight for POST, the only method the endpoint serves, sends
-`Access-Control-Allow-Origin`, and refuses a request that carries any other `Origin`, naming it in
-the server log. Nothing is allowed by default, so only a browser needs it. With `--auth auto` an
-allowed page can spend the server's credential on the repositories the allowlist names, so list only
-origins you control; `*` is refused there, because it would hand the credential to any page on the
-web.
-
-### Policy
-
-The operator sets the policy with flags (or the `EXPLOREREPO_MCP_*` variables in `explorerepo help mcp`);
-a caller cannot change it. The CLI's `--transport`, `EXPLOREREPO_AUTH` and config file are not used.
-
-- Transport is always HTTPS. Local paths, `file://` and ssh specs are refused; an `http://` URL is read over HTTPS.
-- Hosts that resolve to loopback, private, link-local, carrier-grade NAT or other non-public
-  addresses are refused when the connection is made, so a DNS name cannot reach them either.
-  `--allow-private-network` lifts this, for a server inside a network you trust. Proxy environment
-  variables are ignored, and redirects must stay on the same host, at the same repository path, over
-  https, so a renamed or transferred repository cannot step outside an allowlist.
-- An explicit port is refused unless it is 443 or the operator named that exact `host:port` in
-  `--allow-host` or `--allow-repo`.
-- `--allow-host HOST` and `--allow-repo PATTERN` (repeatable, or comma-separated) are the git
-  hosts and repositories the `explore` tool may read; they are unrelated to the `Host` header
-  of incoming requests (`--trusted-host`). Patterns match the host and path without `.git`: `github.com/owner/repo`,
-  `github.com/owner/*` or `gitlab.com/group/sub/*` (a trailing `/*` matches everything below).
-  Hosts compare case-insensitively; paths compare exactly, except on GitHub; folding is ASCII-only. With neither flag, any
-  public host is allowed. If both are set, a repository must pass both.
-- `--auth none` (default) is anonymous: public repositories only. `--auth auto` sends the server's own
-  token (`EXPLOREREPO_TOKEN`, `GH_TOKEN`/`GITHUB_TOKEN`, `GITLAB_TOKEN`, or `~/.netrc`; see above) to
-  the host a call names, so it requires `--allow-host` or `--allow-repo`. The git credential helper
-  is never used. `EXPLOREREPO_TOKEN` and a netrc `default` entry apply to every host, so they are
-  sent to every allowed host: prefer per-host variables (`GITHUB_TOKEN`, `GITLAB_TOKEN`, a netrc
-  `machine` entry) and allow one host. A full 40-hex `rev` is always checked against the remote in
-  this mode, so cached objects from another repository are never served for it. Credentialed
-  and anonymous caches are kept apart, under `mcp-none` and `mcp-auto` in the cache directory.
-
-```sh
-# public repositories on any public host
-explorerepo mcp --http :8080
-# GitHub and GitLab only
-explorerepo mcp --http :8080 --allow-host github.com,gitlab.com
-# one repository, or one organization
-explorerepo mcp --allow-repo github.com/octocat/Hello-World
-explorerepo mcp --allow-repo 'github.com/acme/*' --auth auto     # private repositories via GITHUB_TOKEN
-```
-
-### Behind a tunnel or reverse proxy
-
-```sh
-cloudflared tunnel --url http://127.0.0.1:8080     # prints https://NAME.trycloudflare.com
-explorerepo mcp --http                             # the MCP endpoint is https://NAME.trycloudflare.com/mcp
-# with --auth auto, also: --trusted-host NAME.trycloudflare.com
-```
-
-### Hosting
-
-The endpoint keeps no state between calls and needs nothing but a port, so it runs on any container
-host or VPS. The `Dockerfile` builds that image, and a tag also publishes it to
-`ghcr.io/autowert66/explorerepo` for linux/amd64 and linux/arm64:
-
-```sh
-docker run --rm -p 8080:8080 ghcr.io/autowert66/explorerepo   # mcp on 0.0.0.0:$PORT, cache in /tmp/cache
-docker run --rm -p 8080:8080 ghcr.io/autowert66/explorerepo mcp --http 0.0.0.0:8080 --allow-host github.com
-```
-
-`explorerepo` is the image's entrypoint, so arguments replace the default command and flags pass
-through unchanged; with none, it listens on `$PORT`, the variable Render, Railway, Koyeb and Cloud Run
-set, and on 8080 when that is unset. As above, the endpoint has no authentication: host it where that
-is acceptable, or put a gateway in front. A web client on another origin also needs
-`--allow-origin`; without it the browser cannot read the answers.
-
-Render also builds the repository itself, without Docker: **New → Web Service → Public Git
-Repository**, language Go, build command
-`CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o explorerepo ./cmd/explorerepo`, start command
-`./explorerepo mcp --http 0.0.0.0:$PORT --cache-dir /tmp/cache --max-memory 350M --max-concurrent 4`,
-health check `/healthz`.
-
-### Exit codes
-
-`explorerepo mcp` exits 0 after a clean shutdown or `--help`, 2 for a usage error (bad flag or
-unexpected argument), and 128 for a setup error such as `--auth auto` without `--allow-host` or
-`--allow-repo`. `--http` defaults to `$EXPLOREREPO_MCP_HTTP`.
-
-### Resources
-
-All calls share one HTTP client with keep-alive connections and one object store.
-`--cache-dir DIR` (the cache lives in `DIR/mcp-AUTH`, so public and credentialed servers never share one;
-DIR defaults to the cache directory; bounded by `EXPLOREREPO_CACHE_MAX`) or
-`--no-cache` for memory only. The memory-only store is 64 MiB and shared by concurrent calls, so large
-repositories or objects may fail; use a disk cache for hosted use. Resolved refs are reused for `--refs-ttl` (30s), so a run of calls
-does not list them each time. At most `--max-concurrent` (8) calls run at once and the rest wait; each call
-has `--timeout` (60s, queue time included), `--max-output` (200K), `--max-fetch` (256M) and
-`--max-files` (20000) limits, as on the command line. `--max-request` (1M) bounds a request body.
-`--max-memory` (2G) bounds the whole server's heap: above it the newest running call is cancelled
-with a "memory limit exceeded" tool error. The check runs every 50 ms, so the bound is approximate:
-it cancels the newest call, not necessarily the one using the most.
-A panic in one call becomes a tool error and does not stop the server. Inside a call, `help`
-describes only what the server offers.
+[docs/MCP.md](docs/MCP.md) covers the policy flags, hosting, browser clients and the limits.
+`explorerepo help mcp` prints the same reference.
 
 ## Cache and cleanup
 
