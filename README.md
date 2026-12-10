@@ -305,6 +305,28 @@ explorerepo mcp --http                             # the MCP endpoint is https:/
 # with --auth auto, also: --trusted-host NAME.trycloudflare.com
 ```
 
+### Hosting
+
+The endpoint keeps no state between calls and needs nothing but a port, so it runs on any container
+host or VPS. The `Dockerfile` builds that image, and a tag also publishes it to
+`ghcr.io/autowert66/explorerepo` for linux/amd64 and linux/arm64:
+
+```sh
+docker run --rm -p 8080:8080 ghcr.io/autowert66/explorerepo   # mcp on 0.0.0.0:$PORT, cache in /tmp/cache
+docker run --rm -p 8080:8080 ghcr.io/autowert66/explorerepo mcp --http 0.0.0.0:8080 --allow-host github.com
+```
+
+`explorerepo` is the image's entrypoint, so arguments replace the default command and flags pass
+through unchanged; with none, it listens on `$PORT`, the variable Render, Railway, Koyeb and Cloud Run
+set, and on 8080 when that is unset. As above, the endpoint has no authentication: host it where that
+is acceptable, or put a gateway in front.
+
+Render also builds the repository itself, without Docker: **New → Web Service → Public Git
+Repository**, language Go, build command
+`CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o explorerepo ./cmd/explorerepo`, start command
+`./explorerepo mcp --http 0.0.0.0:$PORT --cache-dir /tmp/cache --max-memory 350M --max-concurrent 4`,
+health check `/healthz`.
+
 ### Exit codes
 
 `explorerepo mcp` exits 0 after a clean shutdown or `--help`, 2 for a usage error (bad flag or

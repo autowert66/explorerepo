@@ -1,0 +1,7 @@
+.DS_Store
+/explorerepo
+/bin/
+*.test
+/bench/build/
+/bench/runs/
+/bench/runs-hard/
